@@ -1,80 +1,155 @@
 # Xylem
 
-Xylem is a structured XML editor and stylesheet workbench written in Rust.
-It was built to replace XMetaL XMAX for writing narrative XML, handles S1000D
-(issues 2.0 to 6.0), and has its own XSLT 2.0 / XPath 2.0 engine, so
-stylesheets can be written, checked, profiled and previewed without Saxon,
-Java or .NET. The same engine can run a publishing system's stylesheets in
-place of Saxon through a C library (see [docs/embedding.md](docs/embedding.md)).
-Everything is pure Rust. It is built and tested on Windows and Linux; macOS
-should work but has not been built yet.
+**A structured XML editor and XSLT stylesheet workbench, in pure Rust.**
 
-![The normal view of a sample manual](docs/images/normal-view.png)
+Xylem is two tools that share one engine:
 
-What it does:
+- an **editor** for narrative XML (manuals, data modules, publications) that
+  shows the document styled the way it will read, uses the schema to keep it
+  valid, and saves without disturbing markup you did not touch. It was built
+  to replace XMetaL XMAX and handles S1000D issues 2.0 to 6.0;
+- a **stylesheet workbench** with its own XSLT 2.0 / XPath 2.0 engine, so
+  publishing stylesheets can be run, navigated, checked, profiled and made
+  faster with proof that their output has not changed, without Saxon, Java
+  or .NET.
 
-- Shows the document styled by CSS, either with tags visible ("tags on") or as
-  plain formatted text, plus a source view. The XMetaL flavour of CSS that
-  XMAX customizations use (`$PROCINS`, `$COMMENT`, counters, generated
-  content) works as-is.
-- Uses the XSD or DTD to guide editing: only valid elements are offered, new
-  elements come with their required content, and validation runs as you type.
-- Saves without reformatting: markup you didn't touch is written back byte for
-  byte, including entities, quoting, whitespace and encoding.
-- Has CALS and HTML tables, find and replace, spell checking with Hunspell
-  dictionaries, a structure tree, an attribute inspector and an issues list.
-- Tracks changes and keeps review comments as XMetaL-style processing
-  instructions (not yet checked against files written by XMetaL itself); see
-  [docs/track-changes.md](docs/track-changes.md).
-- Finds and replaces across a folder of files (Edit › Find in files). It
-  searches text, and attribute values on request, but never tags or
-  comments, and rewrites only the matched text in each file.
-- Exports a styled, standalone HTML page that looks like the Normal view
-  (File › Export to HTML). File › Print preview opens it in your browser to
-  print or save as PDF.
-- For S1000D: a wizard for new data modules and publication modules, DMC and
-  CSDB file naming, BREX checking, dmRef navigation, a built-in stylesheet, a
-  project view that lists a CSDB folder and checks the references between its
-  modules, and applicability filtering; see [docs/s1000d.md](docs/s1000d.md).
-- Converts XMAX customizations (`.ctm` folders and `.xac` archives) into Xylem
-  doctype packages with `xylem-import`; see
+It is built and tested on Windows and Linux; macOS should work but has not
+been built yet. On Windows the app is a single executable with no runtime
+dependencies.
+
+![A manual in the Normal view: structure tree, styled document, schema-guided element list and attribute inspector](docs/images/normal-view.png)
+
+## For stylesheet authors
+
+Publishing stylesheets tend to be large, old, shared between many
+publications and slow, and changing them is risky because nobody can say
+what a change will do to every document. Xylem is built to take that risk
+away. See [docs/stylesheet-check.md](docs/stylesheet-check.md) for the
+details.
+
+### Prove a change does not alter the output
+
+**Tools › Check stylesheet output** runs a stylesheet on a suite of real
+inputs and compares every result with a baseline: the **last committed
+version** of the stylesheet (so you see what your uncommitted edits change),
+the **saved output** of the publishing system, or **another stylesheet**.
+Differences that are not real (byte order marks, generated-ID numbering) are
+set aside; every real one is listed with the element and nearest `id` it is
+in, and what was there before and after.
+
+![Check stylesheet output: an edit to the warning template changes every warning in three publications](docs/images/stylesheet-check.png)
+
+**Open report** writes the result as one self-contained HTML page to attach
+to a change. The same check runs in a build: `xylem-xslt-check suite.toml`
+exits non-zero when any output changed. A suite can be made in one step from
+a folder of publications the system has already produced (**New…**).
+
+### Find the templates that cost the time
+
+**Time templates** runs the suite with timing on and ranks every template and
+function by its own time, total time and number of calls. Click one to open
+it.
+
+![Time templates: the xref template takes almost all the time](docs/images/stylesheet-timing.png)
+
+### Fix slow patterns, with proof
+
+**Analyze** reads the stylesheet and everything it includes or imports, looks
+for patterns that make stylesheets slow, and ranks what it finds by the time
+that code actually took on your suite:
+
+- **Fix**: a rewrite that gives the same result by construction, such as a
+  lookup that an `xsl:when` test and the code inside it both evaluate.
+- **Suggestion**: a rewrite that is right only under conditions the analyser
+  cannot see, such as turning `//chapter[@id = $ref]` into an `xsl:key`
+  lookup. **Apply and check** applies one on request.
+- **Note**: a costly pattern with no mechanical fix (`xsl:number
+  level="any"`, `preceding::`, `//` inside templates), with what to do
+  instead.
+
+![Analyze: a fix, and key suggestions for whole-document searches](docs/images/stylesheet-analyze.png)
+
+**Apply fixes** changes only the characters of the expressions it rewrites,
+then proves the result: every suite whose stylesheet uses a changed file is
+checked against the chosen baseline, and every other stylesheet in
+the repository that uses it is compiled. **Undo** puts the files back.
+
+### Find your way around
+
+**Stylesheet references** (F12) lists where a named template, function, key,
+mode or variable is defined and every place it is used, across every
+stylesheet that includes or imports the file, overrides in other modules
+included.
+
+![Stylesheet references: the number template in common.xsl and where it is called](docs/images/stylesheet-references.png)
+
+While a stylesheet is open it is compiled in the background whenever typing
+pauses, together with every top-level stylesheet that uses it, so errors show
+up with their file and line before anything is run.
+
+![Live stylesheet errors: an undeclared variable reported at its line](docs/images/stylesheet-errors.png)
+
+### Run and preview
+
+- **Run stylesheet** (Ctrl+Shift+R) runs a stylesheet on a document,
+  unsaved edits included, and opens the result.
+- **Publication preview** (Ctrl+Shift+F5) runs the team's publishing
+  stylesheets (and an FO-to-HTML step) on the document an author is editing
+  and shows it in the browser, so authors see their real output, numbering
+  and boilerplate included.
+
+### Replace Saxon with confidence
+
+The engine also ships as a C library and a command-line program, so a
+publishing system can run its stylesheets on it in place of Saxon (see
+[docs/embedding.md](docs/embedding.md)). XSLT 1.0 stylesheets run the way
+.NET's processor runs them. Before switching,
+`xylem-xslt-check differential` runs every stylesheet in a folder through
+both engines on every input and reports every disagreement; a stopped run
+carries on where it left off. [docs/design/conformance.md](docs/design/conformance.md)
+has the W3C test-suite results.
+
+## For writers and reviewers
+
+- **Styled editing.** The document is shown styled by CSS, with tags
+  visible ("Tags on") or as plain formatted text, plus a Source view. The
+  XMetaL flavour of CSS that XMAX customizations use (`$PROCINS`,
+  `$COMMENT`, counters, generated content) works as-is.
+- **Schema-guided.** The XSD or DTD drives editing: only valid elements are
+  offered, new elements come with their required content, and validation
+  runs as you type.
+- **Lossless saving.** Markup you didn't touch is written back byte for byte,
+  including entities, quoting, whitespace and encoding.
+- **Review.** Tracked changes and comments are kept as XMetaL-style
+  processing instructions (not yet checked against files written by XMetaL
+  itself); see [docs/track-changes.md](docs/track-changes.md).
+- **Everyday tools.** CALS and HTML tables, find and replace (also across a
+  folder of files, rewriting only the matched text), Hunspell spell checking,
+  a structure tree, an attribute inspector, right-to-left text, and export to
+  a standalone HTML page or print preview.
+- **Fast and safe.** Incremental layout and collapsible elements keep long
+  documents quick; autosave and crash recovery keep work safe.
+
+![Tracked changes and a review comment, with tags shown](docs/images/tracked-changes.png)
+
+### S1000D
+
+A wizard for new data modules and publication modules, DMC and CSDB file
+naming, BREX checking, dmRef navigation, a built-in stylesheet,
+applicability filtering, and a project view that lists a CSDB folder and
+checks the references between its modules; see
+[docs/s1000d.md](docs/s1000d.md).
+
+![An S1000D data module in the dark theme, next to the Project tab and its reference check](docs/images/s1000d-project.png)
+
+### Moving from XMAX, and working as a team
+
+- `xylem-import` converts XMAX customizations (`.ctm` folders and `.xac`
+  archives) into Xylem doctype packages; see
   [docs/doctype-packages.md](docs/doctype-packages.md).
-- Stays quick on long documents (incremental layout, collapsible elements) and
-  keeps your work safe (autosave and crash recovery).
-
-For stylesheet authors (see [docs/stylesheet-check.md](docs/stylesheet-check.md)):
-
-- **Run stylesheet** (Ctrl+Shift+R) runs a stylesheet on a document, unsaved
-  edits included, and opens the result; **Publication preview**
-  (Ctrl+Shift+F5) runs the team's publishing stylesheets, and an FO-to-HTML
-  step, on the document being edited and shows it in the browser.
-- **Stylesheet references** (F12) lists where a template, function, key,
-  mode or variable is defined and used, across every stylesheet that
-  includes or imports the file.
-- **Check stylesheet output** runs a stylesheet on a suite of real inputs
-  and compares the result with saved output, the last committed version or
-  another stylesheet, ignoring differences that are not real (generated
-  IDs); **Time templates** profiles it; **Analyze** finds slow patterns and
-  applies fixes that are proven not to change the output. Suites can be
-  made from a folder of saved publications, and results written as an HTML
-  report.
-- `xylem-xslt-check differential` runs every stylesheet in a folder through
-  two engines (for example the built-in one and Saxon) on every input and
-  reports every disagreement: the evidence for switching engines.
-
-Schemas can be chosen by root element or mapped from server URLs to local
-copies, for one user or a whole team ([docs/team-setup.md](docs/team-setup.md)).
-
-## Screenshots
-
-Tracked changes and a review comment, with tags shown:
-
-![Tracked changes and the Review panel](docs/images/tracked-changes.png)
-
-An S1000D data module next to the Project tab, which lists the modules in a
-folder and checks the references between them:
-
-![S1000D module with the Project tab](docs/images/s1000d-project.png)
+- Schemas can be chosen by root element or mapped from server URLs to local
+  copies, and a team can share packages, schemas, BREX, dictionaries and
+  preview settings from one folder; see [docs/team-setup.md](docs/team-setup.md).
 
 ## Build and run
 
