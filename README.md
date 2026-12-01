@@ -19,6 +19,31 @@ dependencies.
 
 ![A manual in the Normal view: structure tree, styled document, schema-guided element list and attribute inspector](docs/images/normal-view.png)
 
+## Document types and stylesheets in one place
+
+A publication is often several kinds of document, such as a cover, front
+matter and the body, each with its own schema, editing styles and publishing
+stylesheet. **File › Document type and stylesheets** (Ctrl+Shift+D, or a
+click on the type in the status bar) shows all of that for the document you
+are editing:
+
+- **Which document type it is, and why.** When the document doesn't name its
+  schema and several types fit, Xylem says it guessed. Choose the right one
+  for the file, or for its whole folder: each file in the folder then gets
+  the part it fits (cover, front matter or body), judged by its schema.
+- **Which stylesheet publishes it**, with Preview and PDF. Choose one for
+  this part, every part of the publication, or every document with that
+  root. An FO stylesheet can be followed by an FO-to-HTML step.
+- **What the stylesheet costs.** *Find slow spots* and *Suggest
+  improvements* run it on this document, or on every document in the folder
+  it publishes, and list the slowest templates and the patterns worth
+  fixing.
+
+![Document type and stylesheets: the type and why, its schema and styles, the publishing stylesheet, and the improve buttons](docs/images/doctype-setup.png)
+
+See [docs/document-types.md](docs/document-types.md), and
+[`samples/publication`](samples/publication) to try it.
+
 ## For stylesheet authors
 
 Publishing stylesheets tend to be large, old, shared between many
@@ -236,6 +261,7 @@ own, or:
 | Tab / Shift+Tab | next / previous table cell |
 | F5 / F6 / F8 | Tags On / Normal / Source view |
 | F7 | validate |
+| Ctrl+Shift+D | document type and stylesheets |
 | Ctrl+Shift+F5 | publication preview |
 | Ctrl+Alt+F5 | publication PDF (needs a PDF command) |
 | Ctrl+F | find and replace |

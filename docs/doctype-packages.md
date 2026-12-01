@@ -35,8 +35,16 @@ qualifies if any of these hit:
 | `roots` | The document element's name |
 
 The highest `priority` wins; ties go to the strongest kind of hit, in the
-order of the table above. Documents that match nothing use a built-in generic
-package: no schema, a simple default look, and every element allowed.
+order of the table above, then to a package with a template for one of the
+first elements inside the root. Documents that match nothing use a built-in
+generic package: no schema, a simple default look, and every element
+allowed.
+
+A package chosen only by its root is a guess, and Xylem says so. The user
+can choose another in File › Document type and stylesheets, for the file or
+for its whole folder, and that choice comes before these rules. See
+[document-types.md](document-types.md), which also covers the `family` and
+`part` keys that group the parts of a publication.
 
 ```toml
 [match]

@@ -78,8 +78,12 @@ validated against one schema; a part with its own schema must be a document
 of its own or be included by the main schema.
 
 `[[preview]]` entries take the same `schema_location` and `file_name` keys,
-so front matter or a cover can have a preview stylesheet of its own. The
-first entry that matches is used, so put the narrower ones first.
+so front matter or a cover can have a preview stylesheet of its own. They
+can also name document types: `doctype = "Manual*"` matches every type whose
+name (or package folder) starts with `Manual`, so every part of that
+publication. The first entry that matches is used, so put the narrower ones
+first. Authors can set up their own in File › Document type and stylesheets
+(see [document-types.md](document-types.md)).
 
 Don't copy the shared file elsewhere: its relative paths would then point at
 folders that are not there. Use a one-line file that includes it instead:
