@@ -1,4 +1,4 @@
-//! File › Export to HTML and File › Print preview.
+//! File › Export to HTML, Export to PDF and Print preview.
 
 use super::{XylemApp, ds_resolve};
 use crate::doc::DocRules;
@@ -73,6 +73,53 @@ impl XylemApp {
             Ok(()) => self.toast(format!("Exported {}", path.display()), false),
             Err(e) => self.toast(format!("Export failed: {e}"), true),
         }
+    }
+
+    /// The Export to HTML page (with its `@page` print CSS) turned into a
+    /// PDF by the configured HTML-to-PDF program, in the background.
+    pub(super) fn export_pdf(&mut self) {
+        let Some(command) = self.pdf_command() else {
+            return self.toast(
+                format!("No PDF command is set up. {}", crate::pdf::HOW_TO_SET_UP),
+                true,
+            );
+        };
+        let Some((html, stem)) = self.render_html() else {
+            return;
+        };
+        let dir = self
+            .docs
+            .get(self.active)
+            .and_then(|d| d.dir().map(Path::to_path_buf));
+        let Some(dest) = crate::script::file_dialog(|| {
+            let mut d = rfd::FileDialog::new()
+                .add_filter("PDF", &["pdf"])
+                .set_file_name(format!("{stem}.pdf"));
+            if let Some(dir) = &dir {
+                d = d.set_directory(dir);
+            }
+            d.save_file()
+        }) else {
+            return;
+        };
+        let work = std::env::temp_dir().join("xylem-pdf");
+        let safe = safe_file_stem(&stem);
+        let page = work.join(format!("{safe}.html"));
+        if let Err(e) = std::fs::create_dir_all(&work).and_then(|_| std::fs::write(&page, html)) {
+            return self.toast(format!("Export failed: {e}"), true);
+        }
+        let name = dest
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.start_job(format!("Making {name}…"), move || {
+            // Made beside the page first, so a failed run leaves an existing
+            // file at the destination as it was.
+            let made = work.join(format!("{safe}.pdf"));
+            crate::pdf::make_pdf(&command, &page, &made)?;
+            std::fs::copy(&made, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+            Ok(super::preview_ui::Done::Exported(dest))
+        });
     }
 
     /// Writes the HTML to a temporary file and opens it in the browser,

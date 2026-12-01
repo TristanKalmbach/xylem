@@ -37,6 +37,7 @@ update_source = "updates"
 # xslt_host = "tools/SaxonDotnetHost.exe"       # optional: run stylesheets on the .NET host instead of Xylem's engine
 # xslt_reference = "tools/SaxonDotnetHost.exe"  # optional: a second engine Check compares with
 xslt_allow_scripts = false               # let XSLT 1.0 stylesheets run msxsl:script
+# pdf_command = "weasyprint {input} {output}"   # optional: HTML to PDF, see "PDF from HTML"
 
 [[preview]]                              # File › Publication preview
 root = "book"
@@ -100,6 +101,44 @@ Unknown keys are reported rather than rejected, so older installations keep
 working when the shared file gains new settings. Problems with the file show
 up as a message at startup and in File › Preferences, and a file that cannot
 be read is skipped instead of stopping the editor.
+
+### PDF from HTML
+
+Xylem does not make PDFs itself, but it can hand HTML to a program that
+does. Programs that understand print CSS (CSS Paged Media: `@page` size and
+margins, running headers and footers, page counters), such as WeasyPrint,
+turn an HTML page into a paginated PDF. None is needed for anything else in
+Xylem, and none comes with it.
+
+Set the command in `pdf_command`, or per user in File › Preferences ›
+Stylesheets (PDF command), which wins over the team's. The
+`XYLEM_PDF_COMMAND` environment variable is used when neither is set.
+`{input}` stands for the HTML file and `{output}` for the PDF to write:
+
+```toml
+pdf_command = "weasyprint {input} {output}"
+# or a program kept in the shared folder:
+# pdf_command = '"tools/html to pdf/make-pdf.exe" {input} {output}'
+```
+
+Words are separated by spaces; double quotes keep a word with spaces
+together. No shell is involved, so the file names reach the program intact.
+A bare program name is looked up on the PATH; a relative path with a folder
+in it is relative to the team file. The program gets five minutes before it
+is stopped, and its error output is shown if it fails.
+
+Two commands use it:
+
+- **File › Publication PDF** (Ctrl+Alt+F5) makes the publication preview
+  and, when the result is an HTML page, turns it into a PDF next to it and
+  opens that.
+- **File › Export to PDF** turns the page Export to HTML makes into a PDF
+  and saves it where you choose.
+
+The layout is whatever the HTML's print CSS says: page size, margins,
+headers, footers and page numbers all come from the stylesheets that made
+the page, not from Xylem. A preview stylesheet that writes no print CSS
+gives a PDF with the program's default pages.
 
 ## Installing
 

@@ -188,6 +188,12 @@ check preview-html "$out/preview/xylem-preview/manual-sample.html" '<p class="ba
 # Written as xsl:output asks, so a browser reads it: the empty list item
 # is not self-closed.
 check preview-html-form "$out/preview/xylem-preview/manual-sample.html" '<p></p>'
+# File > Publication PDF: the same preview handed to the PDF command. A
+# copy stands in for a real HTML-to-PDF program, so the ".pdf" is the page.
+rm -rf "$out/preview-pdf" && mkdir -p "$out/preview-pdf"
+cp "$out/preview/xylem-team.toml" "$out/preview-pdf/xylem-team.toml"
+TMP="$native/preview-pdf" TEMP="$native/preview-pdf" TMPDIR="$native/preview-pdf" XYLEM_TEAM_CONFIG="$native/preview-pdf/xylem-team.toml"     XYLEM_PDF_COMMAND="cp {input} {output}" XYLEM_CONFIG_DIR="$native/preview-pdf/cfg" XYLEM_PACKAGES=samples/doctypes     XYLEM_SCRIPT="cmd PublicationPdf;;wait 40;;quit"     timeout 120 "$bin" "$repo/samples/manual-sample.xml" > /dev/null 2>&1
+check preview-pdf "$out/preview-pdf/xylem-preview/manual-sample.pdf" '<p class="banner">Draft</p>'
 # Right-to-left text: a click inside a Hebrew word finds that word (the
 # layout maps the visual line back to the text), and the arrow keys move
 # through right-to-left text the way it reads.

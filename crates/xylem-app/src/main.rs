@@ -13,6 +13,7 @@ mod html_export;
 mod install;
 mod logging;
 mod panels;
+mod pdf;
 mod project_ui;
 mod review;
 mod s1000d_ui;

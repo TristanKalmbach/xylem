@@ -54,6 +54,9 @@ pub struct Settings {
     /// A second engine Check stylesheet output also runs, to report any
     /// test whose output differs between the two engines.
     pub xslt_reference: Option<PathBuf>,
+    /// Command that turns HTML into PDF, such as `weasyprint {input}
+    /// {output}`; used before the team's. Empty means none.
+    pub pdf_command: String,
     /// The user's own publication previews, tried before the team's.
     pub preview: Vec<UserPreview>,
     /// The user's own schema locations: a URL (or its start) and the local
@@ -134,6 +137,7 @@ impl Default for Settings {
             run_params: String::new(),
             xslt_host: None,
             xslt_reference: None,
+            pdf_command: String::new(),
             preview: Vec::new(),
             schema_locations: Vec::new(),
         }

@@ -3,19 +3,33 @@
 //! included) and opens the result in the browser. With an FO-to-HTML
 //! stylesheet that is a readable page with the real content, numbering and
 //! boilerplate; it is not paginated like the PDF.
+//!
+//! File > Publication PDF goes one step further: the HTML is handed to the
+//! HTML-to-PDF program set up in Preferences or the team configuration (see
+//! [`crate::pdf`]), and the PDF opens instead. File > Export to PDF uses the
+//! same background job for the exported page.
 
 use super::XylemApp;
 use crate::team::PreviewConfig;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 use xylem_xslt::Host;
 
 #[derive(Default)]
 pub struct PreviewState {
-    job: Option<Receiver<Result<(PathBuf, u128), String>>>,
+    job: Option<Receiver<Result<(Done, u128), String>>>,
+}
+
+/// What a finished background job made.
+pub(super) enum Done {
+    /// The preview's own output: an HTML page, or XSL-FO/XML to open in Xylem.
+    Preview(PathBuf),
+    /// A PDF made from the preview.
+    Pdf(PathBuf),
+    /// File > Export to PDF wrote this file.
+    Exported(PathBuf),
 }
 
 fn run_preview(
@@ -77,10 +91,49 @@ fn run_preview(
 }
 
 impl XylemApp {
-    pub(super) fn publication_preview(&mut self) {
+    /// The HTML-to-PDF command: Preferences, then the team configuration,
+    /// then `XYLEM_PDF_COMMAND`.
+    pub(super) fn pdf_command(&self) -> Option<String> {
+        crate::pdf::configured_command(&self.settings.pdf_command, self.team.pdf_command.as_deref())
+    }
+
+    /// Runs `work` on a background thread; [`Self::poll_preview`] reports
+    /// the result. One job at a time.
+    pub(super) fn start_job(
+        &mut self,
+        message: String,
+        work: impl FnOnce() -> Result<Done, String> + Send + 'static,
+    ) {
         if self.preview.job.is_some() {
-            return self.toast("A preview is already being made.", false);
+            return self.toast("A preview or PDF is already being made.", false);
         }
+        let (tx, rx) = channel();
+        self.preview.job = Some(rx);
+        self.toast(message, false);
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let _ = tx.send(work().map(|d| (d, started.elapsed().as_millis())));
+        });
+    }
+
+    /// File > Publication preview, or with `pdf` File > Publication PDF.
+    pub(super) fn publication_preview(&mut self, pdf: bool) {
+        if self.preview.job.is_some() {
+            return self.toast("A preview or PDF is already being made.", false);
+        }
+        let pdf_command = if pdf {
+            match self.pdf_command() {
+                Some(c) => Some(c),
+                None => {
+                    return self.toast(
+                        format!("No PDF command is set up. {}", crate::pdf::HOW_TO_SET_UP),
+                        true,
+                    );
+                }
+            }
+        } else {
+            None
+        };
         let Some(ds) = self.docs.get(self.active) else {
             return;
         };
@@ -129,17 +182,36 @@ impl XylemApp {
         let mut host = Host::new(engine);
         host.allow_scripts = self.team.xslt_allow_scripts;
         host.label_utf8 = true;
-        let (tx, rx) = channel();
-        self.preview.job = Some(rx);
         let name = cfg.name.clone().unwrap_or_else(|| "publication".into());
-        self.toast(format!("Making the {name} preview…"), false);
-        std::thread::spawn(move || {
-            let started = Instant::now();
-            let _cancel = AtomicBool::new(false);
-            let result = run_preview(&host, &cfg, input, dir, &stem)
-                .map(|p| (p, started.elapsed().as_millis()));
-            let _ = tx.send(result);
+        let message = if pdf_command.is_some() {
+            format!("Making the {name} PDF…")
+        } else {
+            format!("Making the {name} preview…")
+        };
+        self.start_job(message, move || {
+            let out = run_preview(&host, &cfg, input, dir, &stem)?;
+            let Some(command) = pdf_command else {
+                return Ok(Done::Preview(out));
+            };
+            if out.extension().is_none_or(|e| e != "html") {
+                return Err(format!(
+                    "The preview is not HTML, so there is nothing to make a PDF from. \
+                     The stylesheet wrote {}.",
+                    out.display()
+                ));
+            }
+            let pdf = out.with_extension("pdf");
+            crate::pdf::make_pdf(&command, &out, &pdf)?;
+            Ok(Done::Pdf(pdf))
         });
+    }
+
+    /// Scripted runs, screenshots and `XYLEM_NO_BROWSER` write files
+    /// without opening them.
+    fn headless(&self) -> bool {
+        self.script.is_some()
+            || self.screenshot.is_some()
+            || std::env::var_os("XYLEM_NO_BROWSER").is_some()
     }
 
     pub(super) fn poll_preview(&mut self, ctx: &egui::Context) {
@@ -156,7 +228,29 @@ impl XylemApp {
                 self.preview.job = None;
                 self.toast(e, true);
             }
-            Ok(Ok((path, ms))) => {
+            Ok(Ok((Done::Exported(path), _))) => {
+                self.preview.job = None;
+                self.toast(format!("Exported {}", path.display()), false);
+            }
+            Ok(Ok((Done::Pdf(path), ms))) => {
+                self.preview.job = None;
+                if self.headless() {
+                    return self.toast(
+                        format!("PDF written to {} ({ms} ms)", path.display()),
+                        false,
+                    );
+                }
+                match crate::html_export::open_in_browser(&path) {
+                    Ok(()) => {
+                        self.toast(format!("PDF opened ({:.1} s).", ms as f64 / 1000.0), false)
+                    }
+                    Err(e) => self.toast(
+                        format!("Could not open the PDF ({e}); it is {}", path.display()),
+                        true,
+                    ),
+                }
+            }
+            Ok(Ok((Done::Preview(path), ms))) => {
                 self.preview.job = None;
                 let is_html = path.extension().is_some_and(|e| e == "html");
                 if !is_html {
@@ -164,10 +258,7 @@ impl XylemApp {
                     self.open_path(path);
                     return;
                 }
-                let headless = self.script.is_some()
-                    || self.screenshot.is_some()
-                    || std::env::var_os("XYLEM_NO_BROWSER").is_some();
-                if headless {
+                if self.headless() {
                     return self.toast(
                         format!("Preview written to {} ({ms} ms)", path.display()),
                         false,

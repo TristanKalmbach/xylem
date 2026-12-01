@@ -44,6 +44,21 @@ to a change. The same check runs in a build: `xylem-xslt-check suite.toml`
 exits non-zero when any output changed. A suite can be made in one step from
 a folder of publications the system has already produced (**New…**).
 
+### Replace an FO-to-HTML chain with direct HTML
+
+A publication that is only read on screen does not need to go through
+XSL-FO (a page layout for a PDF formatter) and a second stylesheet that
+turns the FO back into HTML. To rewrite it as one stylesheet that makes
+HTML directly, check it against the old chain: **Then** runs the FO-to-HTML
+step on the baseline, and **Compare › By content** compares the two pages by
+their text, paragraphs, table cells and images instead of their markup, so
+every sentence the new page loses, changes or moves is listed while the new
+markup is free to differ. If the publication later needs print, **Publication
+PDF** below makes a PDF from the HTML and its print CSS. See
+[docs/stylesheet-check.md](docs/stylesheet-check.md#replacing-an-fo-to-html-chain-with-a-stylesheet-that-makes-html).
+
+![Check by content: a direct HTML stylesheet against the FO stylesheet plus FO-to-HTML, with one label that differs](docs/images/stylesheet-check-content.png)
+
 ### Find the templates that cost the time
 
 **Time templates** runs the suite with timing on and ranks every template and
@@ -97,6 +112,9 @@ up with their file and line before anything is run.
   stylesheets (and an FO-to-HTML step) on the document an author is editing
   and shows it in the browser, so authors see their real output, numbering
   and boilerplate included.
+- **Publication PDF** (Ctrl+Alt+F5) does the same and hands the HTML to an
+  HTML-to-PDF program you set up (such as WeasyPrint), so its print CSS
+  decides the pages; see [docs/team-setup.md](docs/team-setup.md#pdf-from-html).
 
 ### Replace Saxon with confidence
 
@@ -218,6 +236,8 @@ own, or:
 | Tab / Shift+Tab | next / previous table cell |
 | F5 / F6 / F8 | Tags On / Normal / Source view |
 | F7 | validate |
+| Ctrl+Shift+F5 | publication preview |
+| Ctrl+Alt+F5 | publication PDF (needs a PDF command) |
 | Ctrl+F | find and replace |
 | Ctrl+Shift+F | find and replace in files |
 | Ctrl+click | follow a link (IDREF, href, dmRef) |

@@ -27,6 +27,7 @@
 //! dictionary_dir = "dictionaries"
 //! dictionary_lang = "en_US"
 //! update_source = "//fileserver/tools/xylem"
+//! pdf_command = "weasyprint {input} {output}"
 //!
 //! # Schemas the documents point to on a server, read from a local copy:
 //! [schema_locations]
@@ -71,6 +72,11 @@ pub struct TeamConfig {
     /// some publishing services allow. Off unless the team turns it on:
     /// scripts are code that runs on the author's machine.
     pub xslt_allow_scripts: bool,
+    /// Command that turns HTML into PDF (File > Publication PDF and Export
+    /// to PDF), such as `weasyprint {input} {output}`. A relative program
+    /// path with a folder in it is relative to this file; a bare name is
+    /// looked up on PATH.
+    pub pdf_command: Option<String>,
     /// How to preview a publication: which stylesheets to run on which
     /// documents (File > Publication preview).
     pub preview: Vec<PreviewConfig>,
@@ -240,6 +246,7 @@ const KNOWN_KEYS: &[&str] = &[
     "xslt_host",
     "xslt_reference",
     "xslt_allow_scripts",
+    "pdf_command",
     "preview",
     "schema_locations",
     "schema",
@@ -342,6 +349,9 @@ fn parse_one(path: &Path) -> Result<TeamConfig, String> {
     {
         resolve(p);
     }
+    if let Some(c) = &mut cfg.pdf_command {
+        *c = crate::pdf::resolve_program(c, base);
+    }
     for p in cfg.schema_locations.values_mut() {
         resolve(p);
     }
@@ -378,6 +388,18 @@ mod tests {
         assert_eq!(cfg.package_dirs[0], dir.join("doctypes"));
         assert_eq!(cfg.package_dirs[1], elsewhere);
         assert_eq!(cfg.s1000d_schemas, Some(dir.join("schemas/s1000d")));
+        // A PDF command's program with a folder in it is relative to the
+        // file too; the placeholders stay as they are.
+        std::fs::write(&file, "pdf_command = '\"tools/pdf\" {input} {output}'\n").unwrap();
+        let cfg = parse(&file).unwrap();
+        assert!(cfg.warnings.is_empty(), "{:?}", cfg.warnings);
+        assert_eq!(
+            cfg.pdf_command,
+            Some(format!(
+                "\"{}\" {{input}} {{output}}",
+                dir.join("tools/pdf").display()
+            ))
+        );
         std::fs::write(&file, "pakage_dirs = []\n").unwrap();
         let cfg = parse(&file).unwrap();
         assert!(

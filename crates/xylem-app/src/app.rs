@@ -47,9 +47,13 @@ pub enum Cmd {
     Find,
     FindInFiles,
     ExportHtml,
+    /// File > Export to PDF: the exported page through the PDF command.
+    ExportPdf,
     PrintPreview,
     /// File > Publication preview: the publishing stylesheets on the document.
     PublicationPreview,
+    /// File > Publication PDF: the preview through the PDF command.
+    PublicationPdf,
     View(View),
     ZoomIn,
     ZoomOut,
@@ -155,8 +159,10 @@ impl Cmd {
             "Find" => Cmd::Find,
             "FindInFiles" => Cmd::FindInFiles,
             "ExportHtml" => Cmd::ExportHtml,
+            "ExportPdf" => Cmd::ExportPdf,
             "PrintPreview" => Cmd::PrintPreview,
             "PublicationPreview" => Cmd::PublicationPreview,
+            "PublicationPdf" => Cmd::PublicationPdf,
             "ZoomIn" => Cmd::ZoomIn,
             "ZoomOut" => Cmd::ZoomOut,
             "ZoomReset" => Cmd::ZoomReset,
@@ -922,8 +928,10 @@ impl XylemApp {
             }
             Cmd::FindInFiles => self.open_find_in_files(),
             Cmd::ExportHtml => self.export_html(),
+            Cmd::ExportPdf => self.export_pdf(),
             Cmd::PrintPreview => self.print_preview(),
-            Cmd::PublicationPreview => self.publication_preview(),
+            Cmd::PublicationPreview => self.publication_preview(false),
+            Cmd::PublicationPdf => self.publication_preview(true),
             Cmd::View(v) => self.set_view(v),
             Cmd::ZoomIn => self.settings.zoom = (self.settings.zoom + 0.1).min(3.0),
             Cmd::ZoomOut => self.settings.zoom = (self.settings.zoom - 0.1).max(0.5),
@@ -1873,6 +1881,12 @@ impl XylemApp {
                 cmds.push(Cmd::RunStylesheet);
             }
             if i.consume_shortcut(&KeyboardShortcut::new(
+                Modifiers::COMMAND | Modifiers::ALT,
+                Key::F5,
+            )) {
+                cmds.push(Cmd::PublicationPdf);
+            }
+            if i.consume_shortcut(&KeyboardShortcut::new(
                 Modifiers::COMMAND | Modifiers::SHIFT,
                 Key::F5,
             )) {
@@ -2009,6 +2023,9 @@ impl XylemApp {
                 if item(ui, has_doc, Some(icon::FILE_HTML), "Export to HTML…", None) {
                     cmds.push(Cmd::ExportHtml);
                 }
+                if item(ui, has_doc, Some(icon::FILE_PDF), "Export to PDF…", None) {
+                    cmds.push(Cmd::ExportPdf);
+                }
                 if item(ui, has_doc, Some(icon::PRINTER), "Print preview", None) {
                     cmds.push(Cmd::PrintPreview);
                 }
@@ -2020,6 +2037,15 @@ impl XylemApp {
                     Some("Ctrl+Shift+F5"),
                 ) {
                     cmds.push(Cmd::PublicationPreview);
+                }
+                if item(
+                    ui,
+                    has_doc,
+                    Some(icon::FILE_PDF),
+                    "Publication PDF",
+                    Some("Ctrl+Alt+F5"),
+                ) {
+                    cmds.push(Cmd::PublicationPdf);
                 }
                 ui.separator();
                 if item(ui, true, None, "Import XMAX customization…", None) {
@@ -4666,6 +4692,20 @@ impl XylemApp {
                         } else if self.settings.xslt_host.is_none() {
                             crate::ui::muted(ui, "Using Xylem's built-in engine.");
                         }
+                        form(ui, "prefs-pdf", |f| {
+                            f.row_with_hint(
+                                "PDF command",
+                                "Optional. A program that makes a PDF from HTML and its print CSS, such as WeasyPrint: {input} is the HTML file, {output} the PDF. Used by Publication PDF and Export to PDF, before the team's command.",
+                                |ui| {
+                                    let hint = self
+                                        .team
+                                        .pdf_command
+                                        .clone()
+                                        .unwrap_or_else(|| "weasyprint {input} {output}".into());
+                                    crate::ui::text_field(ui, "PDF command", &mut self.settings.pdf_command, &hint, 360.0)
+                                },
+                            );
+                        });
                         ui.add_space(6.0);
                         ui.label(RichText::new("Publication previews").strong());
                         crate::ui::muted(
@@ -5374,6 +5414,7 @@ impl XylemApp {
                     ("F3 / Shift+F3", "Find next, find previous"),
                     ("Ctrl+Shift+F", "Find in files"),
                     ("Ctrl+Shift+F5", "Publication preview"),
+                    ("Ctrl+Alt+F5", "Publication PDF"),
                     ("F12", "Stylesheet references (in a stylesheet)"),
                     ("Ctrl+Shift+R", "Run stylesheet on a document"),
                 ],
