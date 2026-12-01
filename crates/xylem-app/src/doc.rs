@@ -58,6 +58,36 @@ pub struct SourceState {
     pub goto: Option<usize>,
 }
 
+/// How a document's type (its doctype package) was chosen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TypeChoice {
+    /// No package fits: plain XML.
+    #[default]
+    None,
+    /// The document says which type it is (its schema, DOCTYPE or file
+    /// name matches the package's).
+    Matched,
+    /// Only the root element and the elements in it fit, which several
+    /// types may share.
+    Guessed,
+    /// The user chose it for this file, or for its folder.
+    Chosen { folder: bool },
+    /// Picked in File > New.
+    New,
+}
+
+/// What the Document type window says about the choice.
+#[derive(Clone, Debug, Default)]
+pub struct TypeNote {
+    pub how: TypeChoice,
+    /// Why the package fits ("the root element <dmodule>").
+    pub reasons: Vec<String>,
+    /// Other packages that fit as well.
+    pub others: usize,
+    /// The guess banner was closed for this document.
+    pub dismissed: bool,
+}
+
 pub struct DocState {
     #[allow(dead_code)]
     pub id: u64,
@@ -65,6 +95,8 @@ pub struct DocState {
     pub editor: Editor,
     pub view: View,
     pub package: Arc<DoctypePackage>,
+    /// How [`package`](Self::package) was chosen.
+    pub type_note: TypeNote,
     pub grammar: Option<Arc<Grammar>>,
     pub grammar_status: String,
     pub style_engine: Option<std::sync::Arc<xylem_style::StyleEngine>>,
@@ -145,6 +177,7 @@ impl DocState {
             editor: Editor::new(doc),
             view: View::TagsOn,
             package,
+            type_note: TypeNote::default(),
             grammar: None,
             grammar_status: "No schema".into(),
             style_engine: None,
@@ -266,6 +299,21 @@ impl DocState {
     }
 
     /// Loads the stylesheet from the package (or none → default styling).
+    /// Switches the document to another type: its styles and schema are
+    /// loaded and the document is checked again.
+    pub fn set_package(
+        &mut self,
+        package: Arc<DoctypePackage>,
+        catalog: &xylem_schema::Catalog,
+        rules: &[crate::team::SchemaRule],
+    ) {
+        self.package = package;
+        self.load_styles();
+        self.load_grammar(catalog, rules);
+        self.issues.clear();
+        self.canvas.invalidate();
+    }
+
     pub fn load_styles(&mut self) {
         self.style_engine = None;
         self.style_warnings.clear();

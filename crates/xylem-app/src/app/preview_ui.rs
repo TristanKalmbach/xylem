@@ -137,7 +137,7 @@ impl XylemApp {
         let Some(ds) = self.docs.get(self.active) else {
             return;
         };
-        let facts = crate::team::DocFacts::of(&ds.editor.doc, ds.path.as_deref());
+        let facts = crate::team::DocFacts::of_doc(ds);
         // The user's own previews first, then the team's.
         let Some(cfg) = self
             .settings

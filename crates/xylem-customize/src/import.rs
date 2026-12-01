@@ -107,6 +107,7 @@ pub fn import_xmax(source: &Path, out_dir: &Path) -> Result<ImportReport> {
         name: stem.clone(),
         description: format!("Imported from XMAX customization `{stem}`"),
         version: "1.0".into(),
+        ..DoctypeInfo::default()
     });
     package.matching = MatchRules {
         roots,

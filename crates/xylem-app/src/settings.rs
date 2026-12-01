@@ -59,6 +59,9 @@ pub struct Settings {
     pub pdf_command: String,
     /// The user's own publication previews, tried before the team's.
     pub preview: Vec<UserPreview>,
+    /// Document types the user chose for files and folders, used before
+    /// Xylem's own matching.
+    pub doctype_choices: Vec<DoctypeChoice>,
     /// The user's own schema locations: a URL (or its start) and the local
     /// file or folder to read instead. Used before the team's.
     pub schema_locations: Vec<(String, PathBuf)>,
@@ -73,6 +76,9 @@ pub struct UserPreview {
     pub root: String,
     /// Glob against the file name of the schema the document points to.
     pub schema_location: String,
+    /// Glob against the document type's name (or package folder); any
+    /// when empty.
+    pub doctype: String,
     pub stylesheet: Option<PathBuf>,
     pub html: Option<PathBuf>,
     /// Parameters as `name=value`, separated by commas or new lines.
@@ -88,6 +94,7 @@ impl UserPreview {
             root: opt(&self.root),
             schema_location: opt(&self.schema_location),
             file_name: None,
+            doctype: opt(&self.doctype),
             stylesheet: self.stylesheet.clone()?,
             html: self.html.clone(),
             params: self
@@ -139,9 +146,29 @@ impl Default for Settings {
             xslt_reference: None,
             pdf_command: String::new(),
             preview: Vec::new(),
+            doctype_choices: Vec::new(),
             schema_locations: Vec::new(),
         }
     }
+}
+
+/// A document type the user chose for a file, or for every file in a
+/// folder (and the folders in it).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct DoctypeChoice {
+    pub path: PathBuf,
+    /// The package's id (its folder name).
+    pub package: String,
+    pub folder: bool,
+}
+
+/// Paths compared the way the file system does: case-insensitively on
+/// Windows, and with either slash.
+fn path_key(p: &std::path::Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let s = s.trim_end_matches('/').to_string();
+    if cfg!(windows) { s.to_lowercase() } else { s }
 }
 
 /// `<config dir>/xylem/doctypes`, plus `doctypes` next to the executable.
@@ -184,6 +211,37 @@ impl Settings {
         }
     }
 
+    /// The document type chosen for `file`: one chosen for the file
+    /// itself, else for the nearest folder above it.
+    pub fn chosen_doctype(&self, file: &std::path::Path) -> Option<&DoctypeChoice> {
+        let key = path_key(file);
+        self.doctype_choices
+            .iter()
+            .find(|c| !c.folder && path_key(&c.path) == key)
+            .or_else(|| {
+                self.doctype_choices
+                    .iter()
+                    .filter(|c| c.folder && key.starts_with(&(path_key(&c.path) + "/")))
+                    .max_by_key(|c| path_key(&c.path).len())
+            })
+    }
+
+    /// Remembers `package` for `path` (a file, or a folder when `folder`),
+    /// replacing an earlier choice for it. Choosing for a folder forgets
+    /// the choices for single files in it, which it now covers.
+    pub fn remember_doctype(&mut self, path: &std::path::Path, package: &str, folder: bool) {
+        let key = path_key(path);
+        self.doctype_choices.retain(|c| {
+            let k = path_key(&c.path);
+            !(k == key || (folder && !c.folder && k.starts_with(&(key.clone() + "/"))))
+        });
+        self.doctype_choices.push(DoctypeChoice {
+            path: path.to_path_buf(),
+            package: package.to_string(),
+            folder,
+        });
+    }
+
     pub fn add_recent(&mut self, p: PathBuf) {
         self.recent_files.retain(|r| r != &p);
         self.recent_files.insert(0, p);
@@ -211,5 +269,37 @@ mod user_preview_tests {
         assert_eq!(params["mode"], "html");
         assert_eq!(params["pageCount"], "0");
         assert_eq!(params["empty"], "");
+    }
+
+    #[test]
+    fn a_file_choice_beats_the_folder_choice_and_the_nearest_folder_wins() {
+        let mut s = Settings::default();
+        let root = std::path::Path::new("/pubs");
+        s.remember_doctype(root, "Manual", true);
+        s.remember_doctype(&root.join("covers"), "Manual-Cover", true);
+        s.remember_doctype(&root.join("covers/odd.xml"), "Manual-Front", false);
+        fn pick(s: &Settings, p: &str) -> Option<String> {
+            s.chosen_doctype(std::path::Path::new(p))
+                .map(|c| c.package.clone())
+        }
+        assert_eq!(pick(&s, "/pubs/ch1.xml").as_deref(), Some("Manual"));
+        assert_eq!(
+            pick(&s, "/pubs/covers/c.xml").as_deref(),
+            Some("Manual-Cover")
+        );
+        assert_eq!(
+            pick(&s, "/pubs/covers/odd.xml").as_deref(),
+            Some("Manual-Front")
+        );
+        assert_eq!(pick(&s, "/other/a.xml"), None);
+        // /pubsx is not inside /pubs.
+        assert_eq!(pick(&s, "/pubsx/a.xml"), None);
+        // Choosing for the covers folder again forgets the single file in it.
+        s.remember_doctype(&root.join("covers"), "Manual-Cover", true);
+        assert_eq!(
+            pick(&s, "/pubs/covers/odd.xml").as_deref(),
+            Some("Manual-Cover")
+        );
+        assert_eq!(s.doctype_choices.len(), 2);
     }
 }

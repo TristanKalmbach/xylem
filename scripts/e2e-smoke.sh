@@ -9,7 +9,8 @@
 #
 #     LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a bash scripts/e2e-smoke.sh
 #
-# Elsewhere, XYLEM_WINDOW_POS=x,y places the test windows.
+# On Windows the windows open off-screen; elsewhere XYLEM_WINDOW_POS=x,y
+# places them.
 set -u
 out="${TMPDIR:-/tmp}/xylem-e2e"
 mkdir -p "$out"
@@ -18,6 +19,10 @@ native="$(cygpath -m "$out" 2>/dev/null || echo "$out")"
 bin=./target/release/xylem
 [ -x "$bin.exe" ] && bin="$bin.exe"
 fail=0
+# On Windows (Git Bash) test windows open off-screen unless told otherwise.
+if command -v cygpath > /dev/null 2>&1 && [ -z "${XYLEM_WINDOW_POS:-}" ]; then
+    export XYLEM_WINDOW_POS=-20000,-20000
+fi
 
 repo="$(pwd -W 2>/dev/null || pwd)"
 
@@ -194,6 +199,15 @@ rm -rf "$out/preview-pdf" && mkdir -p "$out/preview-pdf"
 cp "$out/preview/xylem-team.toml" "$out/preview-pdf/xylem-team.toml"
 TMP="$native/preview-pdf" TEMP="$native/preview-pdf" TMPDIR="$native/preview-pdf" XYLEM_TEAM_CONFIG="$native/preview-pdf/xylem-team.toml"     XYLEM_PDF_COMMAND="cp {input} {output}" XYLEM_CONFIG_DIR="$native/preview-pdf/cfg" XYLEM_PACKAGES=samples/doctypes     XYLEM_SCRIPT="cmd PublicationPdf;;wait 40;;quit"     timeout 120 "$bin" "$repo/samples/manual-sample.xml" > /dev/null 2>&1
 check preview-pdf "$out/preview-pdf/xylem-preview/manual-sample.pdf" '<p class="banner">Draft</p>'
+# Document type and stylesheets: the sample publication's cover is guessed
+# as another publication's cover; choosing the Field Guide for the whole
+# folder and its stylesheet for every part makes the front matter (another
+# part, told apart by its schema) publish with that stylesheet.
+rm -rf "$out/pub" "$out/pub-tmp" && cp -r samples/publication/field-guide "$out/pub" && mkdir -p "$out/pub-tmp"
+pubteam="$repo/samples/publication/xylem-team.toml"
+XYLEM_NO_BROWSER=1 XYLEM_TEAM_CONFIG="$pubteam" XYLEM_CONFIG_DIR="$native/pub-cfg"     XYLEM_SCRIPT="cmd DocumentSetup pick;;wait 4;;clickui Field_Guide-Cover;;clickui Every file in this folder;;clickui Use this type;;wait 3;;pick $repo/samples/publication/stylesheets/field-guide.xsl;;clickui Choose the publishing stylesheet;;clickui Every part of Field Guide (cover, front matter, body…);;clickui Save and preview;;wait 20;;quit"     timeout 120 "$bin" "$native/pub/cover.xml" > /dev/null 2>&1
+TMP="$native/pub-tmp" TEMP="$native/pub-tmp" TMPDIR="$native/pub-tmp" XYLEM_NO_BROWSER=1 XYLEM_TEAM_CONFIG="$pubteam" XYLEM_CONFIG_DIR="$native/pub-cfg"     XYLEM_SCRIPT="cmd PublicationPreview;;wait 30;;quit"     timeout 120 "$bin" "$native/pub/front-matter.xml" > /dev/null 2>&1
+check doctype-folder-choice "$out/pub-tmp/xylem-preview/front-matter.html" '<h2>Safety summary</h2>'
 # Right-to-left text: a click inside a Hebrew word finds that word (the
 # layout maps the visual line back to the text), and the arrow keys move
 # through right-to-left text the way it reads.

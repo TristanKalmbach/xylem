@@ -1,0 +1,22 @@
+[doctype]
+name = "Field_Guide-Front_Matter"
+description = "Field Guide front matter"
+version = "1.0"
+
+[match]
+roots = ["module"]
+schema_locations = ["Field_Guide-Front_Matter.xsd"]
+
+[files]
+schema = "Field_Guide-Front_Matter.xsd"
+style = "Field_Guide-Front_Matter.css"
+
+[templates.safetySummary]
+xml = '<safetySummary><warning><para><?xm-replace_text Warning text?></para></warning></safetySummary>'
+
+[behaviour]
+paragraphs = ["para"]
+
+[behaviour.toggles]
+bold = "b"
+italic = "i"

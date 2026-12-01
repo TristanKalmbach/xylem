@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<module id="front">
+  <title>About this guide</title>
+  <para>This guide covers the daily checks and routine service of the CL-40. Read the <b>safety summary</b> before you work on the machine.</para>
+  <para>Tasks are in the order a crew usually does them; each starts on its own page.</para>
+  <safetySummary>
+    <warning><para>Lower the bucket to the ground and stop the engine before any inspection.</para></warning>
+    <warning><para>Hydraulic oil under pressure can pierce skin. Relieve the pressure before you loosen a fitting.</para></warning>
+  </safetySummary>
+</module>

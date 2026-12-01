@@ -1,0 +1,14 @@
+/* Body: tasks with procedures. */
+module { display: block; font-family: "Segoe UI", Arial, sans-serif; font-size: 11pt; }
+b { font-weight: bold; }
+i { font-style: italic; }
+xref { color: #0b5fa5; text-decoration: underline; }
+module > title { display: block; font-size: 17pt; font-weight: bold; color: #24534a; margin-bottom: 8px; }
+para { display: block; margin: 4px 0; }
+warning { display: block; background-color: #fdecea; border-left: 4px solid #b03a2e; padding: 6px; margin: 8px 0; }
+warning:before { content: "WARNING"; display: block; font-weight: bold; color: #b03a2e; }
+procedure { display: block; margin: 6px 0 6px 18px; counter-reset: step; }
+step { display: list-item; list-style-type: decimal; }
+figure { display: block; margin: 8px 0; }
+figure > title { display: block; font-style: italic; text-align: center; }
+graphic { display: block; }

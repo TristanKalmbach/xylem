@@ -1,0 +1,22 @@
+[doctype]
+name = "Equipment_Manual-Cover"
+description = "Equipment Manual cover"
+version = "1.0"
+
+[match]
+roots = ["module"]
+schema_locations = ["Equipment_Manual-Cover.xsd"]
+
+[files]
+schema = "Equipment_Manual-Cover.xsd"
+style = "Equipment_Manual-Cover.css"
+
+[templates.cover]
+xml = '<cover><title><?xm-replace_text Publication title?></title><subtitle/><edition>1</edition><date/></cover>'
+
+[behaviour]
+paragraphs = []
+
+[behaviour.toggles]
+bold = "b"
+italic = "i"

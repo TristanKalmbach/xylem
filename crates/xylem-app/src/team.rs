@@ -101,6 +101,7 @@ pub struct TeamConfig {
 /// [[preview]]
 /// name = "Manual"                          # shown when several match
 /// root = "book"                            # document element it applies to
+/// doctype = "Manual*"                      # or: document types it applies to
 /// stylesheet = "stylesheets/book-to-fo.xsl"
 /// html = "stylesheets/fo-to-html.xsl"      # XSL-FO to HTML
 /// params = { output = "html" }
@@ -116,6 +117,9 @@ pub struct PreviewConfig {
     pub schema_location: Option<String>,
     /// Glob against the document's own file name.
     pub file_name: Option<String>,
+    /// Glob against the name of the document's type (its doctype package),
+    /// or the package's folder name: `Manual*` for every part of a Manual.
+    pub doctype: Option<String>,
     pub stylesheet: PathBuf,
     /// A stylesheet turning the first one's output (XSL-FO) into HTML. When
     /// missing, the first stylesheet's output is opened as it is.
@@ -130,6 +134,8 @@ pub struct DocFacts {
     /// File names (last path part) of the schemas the document points to.
     pub schema_files: Vec<String>,
     pub file_name: Option<String>,
+    /// The document type's name and its package's folder name.
+    pub doctype: Vec<String>,
 }
 
 impl DocFacts {
@@ -170,7 +176,17 @@ impl DocFacts {
             file_name: path
                 .and_then(|p| p.file_name())
                 .map(|n| n.to_string_lossy().into_owned()),
+            doctype: Vec::new(),
         }
+    }
+
+    /// The facts of an open document, its type included.
+    pub fn of_doc(ds: &crate::doc::DocState) -> DocFacts {
+        let mut facts = DocFacts::of(&ds.editor.doc, ds.path.as_deref());
+        if !ds.package.is_virtual() {
+            facts.doctype = vec![ds.package.doctype.name.clone(), ds.package.id()];
+        }
+        facts
     }
 
     /// `root`, `schema_location` and `file_name` conditions all hold (a
@@ -216,7 +232,20 @@ impl PreviewConfig {
             self.root.as_deref(),
             self.schema_location.as_deref(),
             self.file_name.as_deref(),
-        )
+        ) && self
+            .doctype
+            .as_deref()
+            .is_none_or(|g| facts.doctype.iter().any(|d| xylem_s1000d::glob_match(g, d)))
+    }
+
+    /// The name to show: its own, else the stylesheet's file name.
+    pub fn title(&self) -> String {
+        self.name.clone().unwrap_or_else(|| {
+            self.stylesheet
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        })
     }
 
     /// Parameters as the stylesheet receives them.

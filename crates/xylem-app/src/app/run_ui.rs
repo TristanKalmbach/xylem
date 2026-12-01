@@ -132,6 +132,17 @@ impl XylemApp {
         }
     }
 
+    /// Opens the window with this stylesheet, input and parameters.
+    pub(super) fn open_run_with(&mut self, stylesheet: &Path, input: Option<&Path>, params: &str) {
+        self.open_run_stylesheet();
+        let st = &mut self.run;
+        st.stylesheet = stylesheet.display().to_string();
+        if let Some(i) = input {
+            st.input = i.display().to_string();
+        }
+        st.params = params.to_string();
+    }
+
     fn start_run_stylesheet(&mut self) {
         let st = &self.run;
         let stylesheet = PathBuf::from(st.stylesheet.trim());

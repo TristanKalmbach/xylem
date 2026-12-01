@@ -22,12 +22,90 @@ pub struct DoctypeInfo {
     pub description: String,
     #[serde(default = "DoctypeInfo::default_version")]
     pub version: String,
+    /// The kind of publication this document type belongs to, when several
+    /// types make up one publication (a cover, front matter and the body).
+    /// Taken from the name when missing: `Manual-Cover` is part of `Manual`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family: Option<String>,
+    /// Which part of the publication documents of this type are: `Cover`,
+    /// `Front matter`, `Body`… Taken from the name when missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
 }
+
+/// Name endings that say which part of a publication a document type is
+/// for, longest first, with the name shown for them.
+const PART_ENDINGS: &[(&str, &str)] = &[
+    ("front_matter", "Front matter"),
+    ("frontmatter", "Front matter"),
+    ("back_matter", "Back matter"),
+    ("backmatter", "Back matter"),
+    ("title_page", "Title page"),
+    ("appendix", "Appendix"),
+    ("glossary", "Glossary"),
+    ("cover", "Cover"),
+    ("front", "Front matter"),
+    ("rear", "Back matter"),
+    ("back", "Back matter"),
+    ("index", "Index"),
+];
+
+/// The part a document type is when its name names none: the main content.
+pub const BODY_PART: &str = "Body";
 
 impl DoctypeInfo {
     fn default_version() -> String {
         "1.0".to_string()
     }
+
+    /// The publication type and the part of it, for grouping document types
+    /// the way authors think of them: `Manual-Front_Matter` is the front
+    /// matter of a Manual. `[doctype] family` and `part` win over the name.
+    pub fn family_and_part(&self) -> (String, String) {
+        let (family, part) = match self.part_ending() {
+            Some((cut, label)) => (self.name[..cut].to_string(), label.to_string()),
+            None => (self.name.clone(), BODY_PART.to_string()),
+        };
+        (
+            self.family.clone().unwrap_or_else(|| readable(&family)),
+            self.part.clone().unwrap_or(part),
+        )
+    }
+
+    /// Where the part ending starts in the name, and the part it names.
+    fn part_ending(&self) -> Option<(usize, &'static str)> {
+        let lower = self.name.to_ascii_lowercase();
+        PART_ENDINGS.iter().find_map(|(ending, label)| {
+            let cut = lower.len().checked_sub(ending.len() + 1)?;
+            let sep = lower.as_bytes()[cut];
+            (lower.ends_with(ending) && (sep == b'-' || sep == b'_') && cut > 0)
+                .then_some((cut, *label))
+        })
+    }
+
+    /// The start of the name that every part of the publication type
+    /// shares (`Manual` for `Manual-Cover`), for a glob such as `Manual*`.
+    pub fn family_prefix(&self) -> &str {
+        match self.part_ending() {
+            Some((cut, _)) => &self.name[..cut],
+            None => &self.name,
+        }
+    }
+
+    /// `Family · Part`, or the family alone for the body.
+    pub fn title(&self) -> String {
+        let (family, part) = self.family_and_part();
+        if part == BODY_PART && self.part.is_none() {
+            family
+        } else {
+            format!("{family} · {part}")
+        }
+    }
+}
+
+/// A name as people read it: underscores become spaces.
+fn readable(name: &str) -> String {
+    name.replace('_', " ").trim().to_string()
 }
 
 impl Default for DoctypeInfo {
@@ -36,6 +114,8 @@ impl Default for DoctypeInfo {
             name: String::new(),
             description: String::new(),
             version: Self::default_version(),
+            family: None,
+            part: None,
         }
     }
 }
@@ -128,7 +208,7 @@ impl DoctypePackage {
             doctype: DoctypeInfo {
                 name: "generic".into(),
                 description: "Plain XML without a doctype package".into(),
-                version: DoctypeInfo::default_version(),
+                ..DoctypeInfo::default()
             },
             matching: MatchRules {
                 priority: i32::MIN,
@@ -197,6 +277,33 @@ impl DoctypePackage {
     /// The folder this package was loaded from (absolute).
     pub fn base_dir(&self) -> Option<&Path> {
         self.base_dir.as_deref()
+    }
+
+    /// What tells this package apart from others with the same name: its
+    /// folder's name (several folders often hold variants of one type).
+    /// The name itself for a package that is not on disk.
+    pub fn id(&self) -> String {
+        self.base_dir
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.doctype.name.clone())
+    }
+
+    /// Which variant of its type this package is, when its folder says
+    /// more than its name: `Manual--Shop_edition` is the `Shop edition`
+    /// variant of `Manual`. None when the folder is just the name.
+    pub fn variant(&self) -> Option<String> {
+        let id = self.id();
+        if id == self.doctype.name {
+            return None;
+        }
+        let rest = id
+            .strip_prefix(&self.doctype.name)
+            .map(|r| r.trim_start_matches(['-', '_', ' ']))
+            .filter(|r| !r.is_empty())
+            .unwrap_or(&id);
+        Some(readable(rest))
     }
 
     /// Package-relative paths named in `[files]`.

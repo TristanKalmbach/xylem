@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<module id="greasing">
+  <title>Greasing the loader arms</title>
+  <para>Grease the pivot points every 10 hours of work, and after washing the machine.</para>
+  <procedure>
+    <step id="g1"><para>Lower the bucket to the ground and stop the engine.</para></step>
+    <step id="g2"><para>Clean each grease fitting before you connect the gun.</para></step>
+    <step id="g3"><para>Pump grease until fresh grease comes out of the joint.</para></step>
+  </procedure>
+</module>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<module id="daily-inspection">
+  <title>Daily inspection</title>
+  <para>Do this inspection at the start of every shift. The figure <xref linkend="fig-walkaround">Walk-around</xref> shows the route.</para>
+  <warning><para>Do not climb on the loader arms.</para></warning>
+  <procedure>
+    <step id="s1"><para>Walk around the machine and look for leaks, loose parts and damage.</para></step>
+    <step id="s2"><para>Check the engine oil level with the dipstick. Top up if it is below the mark.</para></step>
+    <step id="s3"><para>Check the hydraulic oil level in the sight glass.</para></step>
+    <step id="s4"><para>Check the tyres for cuts and the correct pressure.</para></step>
+  </procedure>
+  <figure id="fig-walkaround">
+    <title>Walk-around</title>
+    <graphic href="walkaround.png"/>
+  </figure>
+</module>

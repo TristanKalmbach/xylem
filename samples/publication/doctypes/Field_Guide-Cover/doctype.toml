@@ -1,0 +1,22 @@
+[doctype]
+name = "Field_Guide-Cover"
+description = "Field Guide cover"
+version = "1.0"
+
+[match]
+roots = ["module"]
+schema_locations = ["Field_Guide-Cover.xsd"]
+
+[files]
+schema = "Field_Guide-Cover.xsd"
+style = "Field_Guide-Cover.css"
+
+[templates.cover]
+xml = '<cover><title><?xm-replace_text Publication title?></title><subtitle/><edition>1</edition><date/></cover>'
+
+[behaviour]
+paragraphs = []
+
+[behaviour.toggles]
+bold = "b"
+italic = "i"

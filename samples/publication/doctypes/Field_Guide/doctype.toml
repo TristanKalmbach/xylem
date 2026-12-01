@@ -1,0 +1,25 @@
+[doctype]
+name = "Field_Guide"
+description = "Field Guide body: one task per module"
+version = "1.0"
+
+[match]
+roots = ["module"]
+schema_locations = ["Field_Guide.xsd"]
+
+[files]
+schema = "Field_Guide.xsd"
+style = "Field_Guide.css"
+
+[templates.procedure]
+xml = '<procedure><step><para><?xm-replace_text First step?></para></step></procedure>'
+
+[templates.warning]
+xml = '<warning><para><?xm-replace_text Warning text?></para></warning>'
+
+[behaviour]
+paragraphs = ["para"]
+
+[behaviour.toggles]
+bold = "b"
+italic = "i"

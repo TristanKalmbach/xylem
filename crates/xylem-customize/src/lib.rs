@@ -25,8 +25,9 @@ pub use behaviour::{
 };
 pub use error::{Error, Result};
 pub use import::{ImportReport, import_xmax};
+pub use package::BODY_PART;
 pub use package::{DoctypeInfo, DoctypePackage, Files, MANIFEST_NAME, MatchRules, ResolvedFiles};
-pub use registry::DoctypeRegistry;
+pub use registry::{Candidate, DoctypeRegistry, MatchReason};
 pub use template::{PLACEHOLDER_TARGET, Template, placeholder_text};
 pub use toolbar::{Action, ToolbarEntry, default_toolbar};
 

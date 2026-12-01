@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<module id="hydraulic-filter">
+  <title>Replacing the hydraulic filter</title>
+  <para>Replace the filter every 500 hours. See also <xref linkend="daily-inspection">Daily inspection</xref>.</para>
+  <warning><para>Relieve the hydraulic pressure first.</para></warning>
+  <procedure>
+    <step id="h1"><para>Unscrew the filter housing and drain it into a container.</para></step>
+    <step id="h2"><para>Fit the new filter element and a new O-ring.</para></step>
+    <step id="h3"><para>Tighten the housing by hand, then run the engine and check for leaks.</para></step>
+  </procedure>
+</module>

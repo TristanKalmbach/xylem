@@ -52,6 +52,7 @@ fn full_package() -> DoctypePackage {
         name: "full".into(),
         description: "Everything".into(),
         version: "2.1".into(),
+        ..DoctypeInfo::default()
     });
     pkg.matching = MatchRules {
         roots: vec!["book".into()],
@@ -628,4 +629,117 @@ fn import_all_reports_individual_failures() {
     let entries = import_all(root.path(), out.path()).unwrap();
     assert_eq!(entries.iter().filter(|e| e.result.is_ok()).count(), 1);
     assert_eq!(entries.iter().filter(|e| e.result.is_err()).count(), 1);
+}
+
+// --------------------------------------------------- publication parts
+
+#[test]
+fn names_say_which_part_of_a_publication_a_type_is() {
+    let info = |name: &str| DoctypeInfo {
+        name: name.into(),
+        ..DoctypeInfo::default()
+    };
+    let parts = |name: &str| info(name).family_and_part();
+    assert_eq!(parts("Manual-Cover"), ("Manual".into(), "Cover".into()));
+    assert_eq!(
+        parts("Shop_Manual-Front_Matter"),
+        ("Shop Manual".into(), "Front matter".into())
+    );
+    assert_eq!(parts("Guide-Rear"), ("Guide".into(), "Back matter".into()));
+    assert_eq!(
+        parts("Field_Manual_Cover"),
+        ("Field Manual".into(), "Cover".into())
+    );
+    assert_eq!(
+        parts("Shop_Manual"),
+        ("Shop Manual".into(), BODY_PART.into())
+    );
+    // A name that is only a part word is not split.
+    assert_eq!(parts("cover"), ("cover".into(), BODY_PART.into()));
+    assert_eq!(info("Manual-Cover").title(), "Manual · Cover");
+    assert_eq!(info("Manual").title(), "Manual");
+    let explicit = DoctypeInfo {
+        name: "mc".into(),
+        family: Some("Manual".into()),
+        part: Some("Cover".into()),
+        ..DoctypeInfo::default()
+    };
+    assert_eq!(explicit.title(), "Manual · Cover");
+}
+
+fn write_package(root: &TempDir, folder: &str, toml: &str) {
+    root.write(&format!("{folder}/doctype.toml"), toml);
+}
+
+#[test]
+fn variants_of_one_type_are_told_apart_by_folder() {
+    let root = TempDir::new();
+    let toml = "[doctype]\nname = \"Manual-Cover\"\n[match]\nroots = [\"module\"]\n";
+    write_package(&root, "Manual-Cover--Shop_edition", toml);
+    write_package(&root, "Manual-Cover--Field_edition", toml);
+    let reg = DoctypeRegistry::scan(&[root.path().to_path_buf()]);
+    let ids: Vec<String> = reg.packages().iter().map(|p| p.id()).collect();
+    assert_eq!(
+        ids,
+        ["Manual-Cover--Field_edition", "Manual-Cover--Shop_edition"]
+    );
+    let shop = reg.get("Manual-Cover--Shop_edition").unwrap();
+    assert_eq!(shop.variant().as_deref(), Some("Shop edition"));
+    // A plain name still finds the first.
+    assert_eq!(
+        reg.get("Manual-Cover").unwrap().id(),
+        "Manual-Cover--Field_edition"
+    );
+}
+
+#[test]
+fn candidates_explain_the_match_and_prefer_matching_content() {
+    let root = TempDir::new();
+    write_package(
+        &root,
+        "a-body",
+        "[doctype]\nname = \"Manual\"\n[match]\nroots = [\"module\"]\n\
+         [templates.section]\nxml = \"<section/>\"\n",
+    );
+    write_package(
+        &root,
+        "b-cover",
+        "[doctype]\nname = \"Manual-Cover\"\n[match]\nroots = [\"module\"]\n\
+         [templates.cover]\nxml = \"<cover/>\"\n",
+    );
+    write_package(
+        &root,
+        "c-front",
+        "[doctype]\nname = \"Manual-Front_Matter\"\n[match]\nroots = [\"module\"]\n\
+         schema_locations = [\"Front.xsd\"]\n",
+    );
+    let reg = DoctypeRegistry::scan(&[root.path().to_path_buf()]);
+
+    // Same root everywhere: the type with a template for <cover> wins, and
+    // it is only a guess.
+    let cover = doc("<module><cover/></module>");
+    let found = reg.candidates(&cover, None);
+    assert_eq!(found.len(), 3);
+    assert_eq!(found[0].package.doctype.name, "Manual-Cover");
+    assert!(found[0].is_guess());
+    assert_eq!(
+        found[0].reasons,
+        [
+            MatchReason::Root("module".into()),
+            MatchReason::Content("cover".into())
+        ]
+    );
+
+    // A schema location settles it.
+    let front = doc(
+        "<module xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
+         xsi:noNamespaceSchemaLocation=\"../schemas/Front.xsd\"><cover/></module>",
+    );
+    let found = reg.candidates(&front, None);
+    assert_eq!(found[0].package.doctype.name, "Manual-Front_Matter");
+    assert!(!found[0].is_guess());
+    assert_eq!(
+        found[0].reasons[0].to_string(),
+        "the document points to Front.xsd"
+    );
 }

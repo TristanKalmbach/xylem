@@ -218,6 +218,27 @@ impl XylemApp {
         }
     }
 
+    /// Opens the window on `suite` and `stylesheet` and starts timing or
+    /// analysing (Document type and stylesheets > Improve the stylesheet).
+    /// For a check the user picks what to compare with and runs it.
+    pub(super) fn check_stylesheet_with(
+        &mut self,
+        suite: &Path,
+        stylesheet: &Path,
+        what: super::doc_setup_ui::Improve,
+    ) {
+        use super::doc_setup_ui::Improve;
+        self.open_stylesheet_check(Some(suite.display().to_string()));
+        let st = &mut self.stylesheet_check;
+        st.stylesheet = stylesheet.display().to_string();
+        st.new_suite = None;
+        match what {
+            Improve::Time => self.start_stylesheet_profile(),
+            Improve::Analyze => self.start_stylesheet_analysis(),
+            Improve::Check => {}
+        }
+    }
+
     pub(super) fn stylesheet_check_window(&mut self, ctx: &egui::Context) {
         self.poll_stylesheet_check(ctx);
         if !self.stylesheet_check.open {
@@ -1257,16 +1278,18 @@ fn analysis_ui(ui: &mut egui::Ui, a: &Analysis, show_notes: &mut bool, actions: 
         .map(|(i, _)| i)
         .collect();
     ui.horizontal(|ui| {
-        crate::ui::muted(
-            ui,
-            format!(
-                "{} modules · {} fixes · {} suggestions · {} notes",
-                a.modules.len(),
-                count(Severity::Fix),
-                count(Severity::Suggestion),
-                count(Severity::Note)
-            ),
-        );
+        crate::ui::muted(ui, {
+            let n = |k: usize, one: &str, many: &str| {
+                format!("{k} {}", if k == 1 { one } else { many })
+            };
+            [
+                n(a.modules.len(), "module", "modules"),
+                n(count(Severity::Fix), "fix", "fixes"),
+                n(count(Severity::Suggestion), "suggestion", "suggestions"),
+                n(count(Severity::Note), "note", "notes"),
+            ]
+            .join(" · ")
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let label = format!(
                 "Apply {} fix{}",

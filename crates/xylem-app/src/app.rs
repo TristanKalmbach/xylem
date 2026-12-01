@@ -17,6 +17,7 @@ use xylem_dom::{Document, NodeId, NodeKind};
 use xylem_edit::pos::{container, first_editable};
 use xylem_edit::{EditError, Pos, Rules, Selection};
 
+mod doc_setup_ui;
 mod export_ui;
 mod find_files_ui;
 mod preview_ui;
@@ -54,6 +55,8 @@ pub enum Cmd {
     PublicationPreview,
     /// File > Publication PDF: the preview through the PDF command.
     PublicationPdf,
+    /// File > Document type and stylesheets; `true` opens the type list.
+    DocumentSetup(bool),
     View(View),
     ZoomIn,
     ZoomOut,
@@ -163,6 +166,7 @@ impl Cmd {
             "PrintPreview" => Cmd::PrintPreview,
             "PublicationPreview" => Cmd::PublicationPreview,
             "PublicationPdf" => Cmd::PublicationPdf,
+            "DocumentSetup" => Cmd::DocumentSetup(arg == "pick"),
             "ZoomIn" => Cmd::ZoomIn,
             "ZoomOut" => Cmd::ZoomOut,
             "ZoomReset" => Cmd::ZoomReset,
@@ -303,9 +307,14 @@ struct NodeEditDialog {
     text: String,
 }
 
+/// A row of the New dialog's type list: package id, part, detail.
+type NewDocRow = (String, String, String);
+
 struct NewDocDialog {
+    /// The chosen package's id, or `generic`.
     package: String,
     root: String,
+    filter: String,
 }
 
 struct ContextMenu {
@@ -333,6 +342,10 @@ pub struct XylemApp {
     preview: preview_ui::PreviewState,
     references: references_ui::ReferencesState,
     run: run_ui::RunState,
+    doc_setup: doc_setup_ui::DocSetupState,
+    /// Schemas of document types, loaded to tell the parts of a publication
+    /// apart (see [`XylemApp::best_part`]); by package id.
+    part_grammars: std::cell::RefCell<HashMap<String, Option<Arc<xylem_schema::Grammar>>>>,
     stylesheet_issues: stylesheet_issues::StylesheetIssuesState,
     dialogs: Dialogs,
     toasts: Vec<(String, f64, bool)>,
@@ -429,6 +442,8 @@ impl XylemApp {
             preview: Default::default(),
             references: Default::default(),
             run: Default::default(),
+            doc_setup: Default::default(),
+            part_grammars: Default::default(),
             stylesheet_issues: Default::default(),
             dialogs: Dialogs::default(),
             toasts: Vec::new(),
@@ -611,16 +626,189 @@ impl XylemApp {
         self.settings.add_recent(path);
     }
 
+    /// The type for a document: the one the user chose for the file or its
+    /// folder, else the best match, else plain XML; and how it was chosen.
+    pub(crate) fn pick_package(
+        &self,
+        doc: &Document,
+        path: Option<&Path>,
+    ) -> (Arc<DoctypePackage>, crate::doc::TypeNote) {
+        use crate::doc::{TypeChoice, TypeNote};
+        let candidates = self.registry.candidates(doc, path);
+        if let Some(choice) = path.and_then(|p| self.settings.chosen_doctype(p))
+            && let Some(chosen) = self.registry.get(&choice.package)
+        {
+            // A folder choice names the publication; each file in it gets
+            // the part of that publication it fits (its cover, front
+            // matter or body), else the type chosen.
+            let same = |p: &DoctypePackage| {
+                p.doctype.family_prefix() == chosen.doctype.family_prefix()
+                    && p.variant() == chosen.variant()
+            };
+            let children: Vec<String> = doc
+                .document_element()
+                .map(|r| {
+                    doc.children(r)
+                        .iter()
+                        .filter(|&&c| doc.element(c).is_some())
+                        .filter_map(|&c| doc.name(c).map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let pkg = if choice.folder {
+                let parts: Vec<&DoctypePackage> = std::iter::once(chosen)
+                    .chain(
+                        self.registry
+                            .packages()
+                            .iter()
+                            .filter(|p| same(p) && p.id() != chosen.id()),
+                    )
+                    .collect();
+                candidates
+                    .iter()
+                    .find(|c| same(c.package) && !c.is_guess())
+                    .map(|c| c.package)
+                    .or_else(|| self.best_part(doc, &parts))
+                    .or_else(|| {
+                        parts
+                            .iter()
+                            .copied()
+                            .find(|p| children.iter().any(|c| p.templates.contains_key(c)))
+                    })
+                    .unwrap_or(chosen)
+            } else {
+                chosen
+            };
+            return (
+                Arc::new(pkg.clone()),
+                TypeNote {
+                    how: TypeChoice::Chosen {
+                        folder: choice.folder,
+                    },
+                    others: candidates.len().saturating_sub(1),
+                    ..Default::default()
+                },
+            );
+        }
+        match candidates.first() {
+            Some(best) => (
+                Arc::new(best.package.clone()),
+                TypeNote {
+                    how: if best.is_guess() {
+                        TypeChoice::Guessed
+                    } else {
+                        TypeChoice::Matched
+                    },
+                    reasons: best.reasons.iter().map(ToString::to_string).collect(),
+                    others: candidates.len() - 1,
+                    dismissed: false,
+                },
+            ),
+            None => (Arc::new(DoctypePackage::generic()), TypeNote::default()),
+        }
+    }
+
+    /// A strip over a document whose type was guessed: several types fit
+    /// it and it does not say which it is.
+    fn type_guess_banner(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        use crate::ui::{icon, palette};
+        let Some(ds) = self.docs.get(self.active) else {
+            return;
+        };
+        let note = &ds.type_note;
+        if note.how != crate::doc::TypeChoice::Guessed || note.dismissed || note.others == 0 {
+            return;
+        }
+        let p = palette(ui.ctx());
+        let title = ds.package.doctype.title();
+        let others = note.others;
+        let has_path = ds.path.is_some();
+        let mut keep = false;
+        let mut dismiss = false;
+        egui::Frame::new()
+            .fill(p.warning_soft)
+            .inner_margin(egui::Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::WARNING).color(p.warning));
+                    ui.label(
+                        RichText::new(format!(
+                            "Editing as {title}, a guess: {others} other document type{} fit this file.",
+                            if others == 1 { "" } else { "s" }
+                        ))
+                        .color(p.text),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if crate::ui::icon_button(ui, icon::X, "Hide", None).clicked() {
+                            dismiss = true;
+                        }
+                        if has_path
+                            && crate::ui::button(ui, "This is right")
+                                .on_hover_text("Remember this type for this file")
+                                .clicked()
+                        {
+                            keep = true;
+                        }
+                        if crate::ui::primary_button(ui, "Choose type…").clicked() {
+                            cmds.push(Cmd::DocumentSetup(true));
+                        }
+                    });
+                });
+            });
+        if keep {
+            let id = self.docs[self.active].package.id();
+            self.use_doc_type(&id, false);
+        }
+        if dismiss {
+            self.docs[self.active].type_note.dismissed = true;
+        }
+    }
+
+    /// Of `parts` (the parts of one publication), the one whose schema
+    /// `doc` breaks fewest rules of; the first wins a tie. None when no part
+    /// has a schema that loads.
+    fn best_part<'a>(
+        &self,
+        doc: &Document,
+        parts: &[&'a DoctypePackage],
+    ) -> Option<&'a DoctypePackage> {
+        let mut cache = self.part_grammars.borrow_mut();
+        parts
+            .iter()
+            .filter_map(|p| {
+                let g = cache
+                    .entry(p.id())
+                    .or_insert_with(|| {
+                        let schema = p.resolved_files().schema?;
+                        let dtd = schema
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("dtd"));
+                        let g = if dtd {
+                            xylem_schema::Grammar::from_dtd_with_catalog(&schema, &self.catalog)
+                        } else {
+                            xylem_schema::Grammar::from_xsd_with_catalog(&schema, &self.catalog)
+                        };
+                        g.ok().map(Arc::new)
+                    })
+                    .clone()?;
+                let errors = g
+                    .validate(doc)
+                    .iter()
+                    .filter(|e| e.severity == xylem_schema::Severity::Error)
+                    .count();
+                Some((errors, *p))
+            })
+            .min_by_key(|(errors, _)| *errors)
+            .map(|(_, p)| p)
+    }
+
     fn add_doc(&mut self, doc: Document, path: Option<PathBuf>) {
-        let pkg = self
-            .registry
-            .match_document(&doc, path.as_deref())
-            .cloned()
-            .map(Arc::new)
-            .unwrap_or_else(|| Arc::new(DoctypePackage::generic()));
+        let (pkg, note) = self.pick_package(&doc, path.as_deref());
         let id = self.next_id;
         self.next_id += 1;
         let mut ds = DocState::new(id, doc, path, pkg);
+        ds.type_note = note;
         ds.disk = ds.path.as_deref().and_then(crate::files::stamp);
         ds.repaint = Some(self.ctx.clone());
         ds.view = self.settings.default_view;
@@ -767,6 +955,26 @@ impl XylemApp {
                 ds.missing_warned = false;
                 ds.title_override = None;
                 ds.read_only = false;
+                // A type picked for a new document, or chosen for a file
+                // now saved under another name, stays with the file.
+                let keep_type = !ds.package.is_virtual()
+                    && matches!(
+                        ds.type_note.how,
+                        crate::doc::TypeChoice::New
+                            | crate::doc::TypeChoice::Chosen { folder: false }
+                    );
+                if keep_type {
+                    ds.type_note.how = crate::doc::TypeChoice::Chosen { folder: false };
+                    let id = ds.package.id();
+                    if self
+                        .settings
+                        .chosen_doctype(&path)
+                        .map(|c| c.package.as_str())
+                        != Some(&id)
+                    {
+                        self.settings.remember_doctype(&path, &id, false);
+                    }
+                }
                 self.settings.add_recent(path.clone());
                 self.toast(format!("Saved {}", path.display()), false);
             }
@@ -844,6 +1052,7 @@ impl XylemApp {
                 self.dialogs.new_doc = Some(NewDocDialog {
                     package: "generic".into(),
                     root: String::new(),
+                    filter: String::new(),
                 });
             }
             Cmd::NewS1000d => self.dialogs.new_dm = Some(crate::s1000d_ui::NewDmDialog::default()),
@@ -932,6 +1141,7 @@ impl XylemApp {
             Cmd::PrintPreview => self.print_preview(),
             Cmd::PublicationPreview => self.publication_preview(false),
             Cmd::PublicationPdf => self.publication_preview(true),
+            Cmd::DocumentSetup(pick) => self.open_doc_setup(pick),
             Cmd::View(v) => self.set_view(v),
             Cmd::ZoomIn => self.settings.zoom = (self.settings.zoom + 0.1).min(3.0),
             Cmd::ZoomOut => self.settings.zoom = (self.settings.zoom - 0.1).max(0.5),
@@ -1226,6 +1436,7 @@ impl XylemApp {
                 self.start_update_check(false);
             }
             Cmd::ReloadPackages => {
+                self.part_grammars.borrow_mut().clear();
                 self.registry =
                     DoctypeRegistry::scan(&all_package_dirs(&self.team, &self.settings));
                 self.catalog = Self::load_catalog(&self.settings, &self.team);
@@ -1480,6 +1691,7 @@ impl XylemApp {
         let id = self.next_id;
         self.next_id += 1;
         let mut ds = DocState::new(id, doc, None, pkg_arc);
+        ds.type_note.how = crate::doc::TypeChoice::New;
         ds.repaint = Some(self.ctx.clone());
         ds.view = self.settings.default_view;
         ds.load_styles();
@@ -1880,6 +2092,9 @@ impl XylemApp {
             if i.consume_shortcut(&shs(Key::R)) {
                 cmds.push(Cmd::RunStylesheet);
             }
+            if i.consume_shortcut(&shs(Key::D)) {
+                cmds.push(Cmd::DocumentSetup(false));
+            }
             if i.consume_shortcut(&KeyboardShortcut::new(
                 Modifiers::COMMAND | Modifiers::ALT,
                 Key::F5,
@@ -2028,6 +2243,15 @@ impl XylemApp {
                 }
                 if item(ui, has_doc, Some(icon::PRINTER), "Print preview", None) {
                     cmds.push(Cmd::PrintPreview);
+                }
+                if item(
+                    ui,
+                    has_doc,
+                    Some(icon::STACK),
+                    "Document type and stylesheets…",
+                    Some("Ctrl+Shift+D"),
+                ) {
+                    cmds.push(Cmd::DocumentSetup(false));
                 }
                 if item(
                     ui,
@@ -3537,6 +3761,7 @@ impl XylemApp {
     fn status_bar(&mut self, ctx: &egui::Context) {
         use crate::ui::{icon, palette, theme::size};
         let mut acts = Vec::new();
+        let mut open_setup = false;
         let words = self.docs.get_mut(self.active).map(|d| d.word_count());
         let p = palette(ctx);
         egui::TopBottomPanel::bottom("status")
@@ -3572,7 +3797,31 @@ impl XylemApp {
                             seg(ui, format!("{w} words"));
                         }
                         sep(ui);
-                        seg(ui, ds.package.doctype.name.clone()).on_hover_text("Document type");
+                        let guessed = ds.type_note.how == crate::doc::TypeChoice::Guessed;
+                        let label = if ds.package.is_virtual() {
+                            "Plain XML".to_string()
+                        } else {
+                            ds.package.doctype.title()
+                        };
+                        let text = if guessed {
+                            RichText::new(format!("{}  {label}", icon::WARNING)).color(p.warning)
+                        } else {
+                            RichText::new(label).color(p.text_muted)
+                        };
+                        let r = ui
+                            .add(egui::Label::new(text.size(size::SMALL)).sense(egui::Sense::click()))
+                            .on_hover_text(if guessed {
+                                "Document type (a guess). Click to check it and to see the schema and stylesheets (Ctrl+Shift+D)."
+                            } else {
+                                "Document type. Click to see or change it, its schema and stylesheets (Ctrl+Shift+D)."
+                            });
+                        if r.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        crate::script::track("Document type", &r);
+                        if r.clicked() {
+                            open_setup = true;
+                        }
                         if let Some(info) = &ds.s1000d {
                             sep(ui);
                             seg(ui, format!("S1000D {}", info.issue));
@@ -3608,6 +3857,9 @@ impl XylemApp {
         let mut cmds = Vec::new();
         for a in acts {
             self.panel_action(a, &mut cmds);
+        }
+        if open_setup {
+            self.open_doc_setup(false);
         }
     }
 
@@ -4192,6 +4444,7 @@ impl XylemApp {
         self.poll_preview(ctx);
         self.stylesheet_references_window(ctx);
         self.run_stylesheet_window(ctx);
+        self.doc_setup_window(ctx);
         self.stylesheet_issues(ctx);
         let p = palette(ctx);
         if self.dialogs.about {
@@ -4382,26 +4635,61 @@ impl XylemApp {
             }
         }
         if let Some(nd) = &mut self.dialogs.new_doc {
-            let packages: Vec<(String, String, String)> = std::iter::once((
-                "generic".to_string(),
-                "Generic XML".to_string(),
-                "No schema; any element can go anywhere".to_string(),
-            ))
-            .chain(self.registry.packages().iter().map(|pk| {
-                (
-                    pk.doctype.name.clone(),
-                    pk.doctype.name.clone(),
-                    pk.doctype.description.clone(),
-                )
-            }))
-            .collect();
+            // Types grouped by the publication they belong to, parts in the
+            // order a publication has them: (family, [(id, part, detail)]).
+            let needle = nd.filter.trim().to_lowercase();
+            let mut groups: Vec<(String, Vec<NewDocRow>)> = Vec::new();
+            let mut rows: Vec<(String, String, String, String)> = self
+                .registry
+                .packages()
+                .iter()
+                .map(|pk| {
+                    let (family, part) = pk.doctype.family_and_part();
+                    let detail = pk.variant().unwrap_or_else(|| {
+                        if pk.doctype.description.starts_with("Imported from XMAX") {
+                            String::new()
+                        } else {
+                            pk.doctype.description.clone()
+                        }
+                    });
+                    (family, part, pk.id(), detail)
+                })
+                .filter(|(family, part, id, detail)| {
+                    needle.is_empty()
+                        || format!("{family} {part} {id} {detail}")
+                            .to_lowercase()
+                            .contains(&needle)
+                })
+                .collect();
+            rows.sort_by(|a, b| {
+                (&a.0, doc_setup_ui::part_order(&a.1), &a.1, &a.2).cmp(&(
+                    &b.0,
+                    doc_setup_ui::part_order(&b.1),
+                    &b.1,
+                    &b.2,
+                ))
+            });
+            for (family, part, id, detail) in rows {
+                match groups.last_mut() {
+                    Some((f, items)) if *f == family => items.push((id, part, detail)),
+                    _ => groups.push((family, vec![(id, part, detail)])),
+                }
+            }
             let roots: Vec<String> = self
                 .registry
                 .get(&nd.package)
                 .map(|pk| pk.matching.roots.clone())
                 .unwrap_or_default();
-            let (x, res) = Dialog::new("New document").width(480.0).show(ctx, |ui| {
+            let (x, res) = Dialog::new("New document").width(520.0).show(ctx, |ui| {
                 section(ui, "Document type");
+                crate::ui::text_field(
+                    ui,
+                    "Find a document type",
+                    &mut nd.filter,
+                    "Find a type by publication, part or folder…",
+                    ui.available_width(),
+                );
+                ui.add_space(6.0);
                 egui::Frame::new()
                     .fill(p.surface)
                     .stroke(egui::Stroke::new(1.0_f32, p.border))
@@ -4409,31 +4697,78 @@ impl XylemApp {
                     .inner_margin(egui::Margin::same(4))
                     .show(ui, |ui| {
                         egui::ScrollArea::vertical()
-                            .max_height(240.0)
+                            .max_height(300.0)
+                            .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
-                                for (name, title, desc) in &packages {
-                                    let row = crate::ui::list_row(
-                                        ui,
-                                        crate::ui::Row {
-                                            icon: Some((
-                                                if name == "generic" {
-                                                    icon::FILE_CODE
-                                                } else {
-                                                    icon::FILE_TEXT
-                                                },
-                                                p.text_muted,
-                                            )),
-                                            text: title,
-                                            detail: Some(desc),
-                                            selected: &nd.package == name,
-                                            ..Default::default()
-                                        },
+                                let generic = crate::ui::list_row(
+                                    ui,
+                                    crate::ui::Row {
+                                        icon: Some((icon::FILE_CODE, p.text_muted)),
+                                        text: "Plain XML",
+                                        detail: Some("No schema; any element can go anywhere"),
+                                        selected: nd.package == "generic",
+                                        ..Default::default()
+                                    },
+                                );
+                                crate::script::track("Generic XML", &generic.response);
+                                if generic.response.clicked() {
+                                    nd.package = "generic".into();
+                                    nd.root.clear();
+                                }
+                                for (family, items) in &groups {
+                                    // A type that is a whole publication on
+                                    // its own is one row, not a group.
+                                    if let [(id, part, detail)] = items.as_slice()
+                                        && part == xylem_customize::BODY_PART
+                                    {
+                                        let row = crate::ui::list_row(
+                                            ui,
+                                            crate::ui::Row {
+                                                icon: Some((icon::FILE_TEXT, p.text_muted)),
+                                                text: family,
+                                                detail: Some(detail),
+                                                selected: &nd.package == id,
+                                                ..Default::default()
+                                            },
+                                        );
+                                        crate::script::track(family, &row.response);
+                                        crate::script::track(id, &row.response);
+                                        if row.response.clicked() {
+                                            nd.package = id.clone();
+                                            nd.root.clear();
+                                        }
+                                        continue;
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        RichText::new(family)
+                                            .size(crate::ui::theme::size::SMALL)
+                                            .strong()
+                                            .color(p.text_muted),
                                     );
-                                    crate::script::track(title, &row.response);
-                                    if row.response.clicked() {
-                                        nd.package = name.clone();
-                                        nd.root.clear();
+                                    ui.add_space(2.0);
+                                    for (id, part, detail) in items {
+                                        let row = crate::ui::list_row(
+                                            ui,
+                                            crate::ui::Row {
+                                                indent: 8.0,
+                                                icon: Some((icon::FILE_TEXT, p.text_muted)),
+                                                text: part,
+                                                detail: Some(detail),
+                                                selected: &nd.package == id,
+                                                ..Default::default()
+                                            },
+                                        );
+                                        crate::script::track(
+                                            &format!("{family} · {part}"),
+                                            &row.response,
+                                        );
+                                        crate::script::track(id, &row.response);
+                                        if row.response.clicked() {
+                                            nd.package = id.clone();
+                                            nd.root.clear();
+                                        }
                                     }
                                 }
                             });
@@ -5413,6 +5748,7 @@ impl XylemApp {
                     ("Ctrl+F", "Find and replace"),
                     ("F3 / Shift+F3", "Find next, find previous"),
                     ("Ctrl+Shift+F", "Find in files"),
+                    ("Ctrl+Shift+D", "Document type and stylesheets"),
                     ("Ctrl+Shift+F5", "Publication preview"),
                     ("Ctrl+Alt+F5", "Publication PDF"),
                     ("F12", "Stylesheet references (in a stylesheet)"),
@@ -6035,6 +6371,7 @@ impl eframe::App for XylemApp {
                     r.bottom(),
                     egui::Stroke::new(1.0_f32, pal.border),
                 );
+                self.type_guess_banner(ui, &mut cmds);
                 egui::Frame::new()
                     .inner_margin(egui::Margin {
                         left: 10,

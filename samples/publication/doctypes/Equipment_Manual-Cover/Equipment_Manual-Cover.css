@@ -1,0 +1,11 @@
+/* Equipment Manual cover: large centred titles. */
+module { display: block; font-family: "Segoe UI", Arial, sans-serif; font-size: 11pt; }
+b { font-weight: bold; }
+i { font-style: italic; }
+xref { color: #0b5fa5; text-decoration: underline; }
+cover { display: block; text-align: center; margin-top: 40px; }
+cover > title { display: block; font-size: 26pt; font-weight: bold; color: #1b3a6b; }
+subtitle { display: block; font-size: 15pt; color: #555555; margin-top: 8px; }
+edition { display: block; margin-top: 30px; }
+edition:before { content: "Edition "; color: #777777; }
+date { display: block; color: #777777; }
