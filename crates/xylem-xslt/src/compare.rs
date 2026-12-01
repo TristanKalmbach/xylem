@@ -22,6 +22,159 @@ pub const MAX_DESCRIBED: usize = 20;
 /// Characters of each side shown for a difference.
 const EXCERPT: usize = 240;
 
+/// How two outputs are compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CompareMode {
+    /// Every character, after the normalising described above.
+    #[default]
+    Exact,
+    /// HTML pages by their readable content: text, block breaks and images
+    /// (see [`crate::content`]). For a rewritten stylesheet whose markup is
+    /// meant to change while what it says stays the same.
+    Content,
+}
+
+impl CompareMode {
+    pub fn parse(s: &str) -> Result<CompareMode, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "exact" => Ok(CompareMode::Exact),
+            "content" => Ok(CompareMode::Content),
+            other => Err(format!(
+                "Unknown comparison {other:?}: use \"exact\" or \"content\"."
+            )),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            CompareMode::Exact => "exact",
+            CompareMode::Content => "content",
+        }
+    }
+}
+
+/// An output as it is compared in `mode`: the text [`Difference::offset`]
+/// counts in.
+pub fn prepared(bytes: &[u8], mode: CompareMode) -> String {
+    match mode {
+        CompareMode::Exact => normalise(bytes),
+        CompareMode::Content => crate::content::text(&crate::content::lines(&decode(bytes))),
+    }
+}
+
+/// Compares in the given mode.
+pub fn compare_in(baseline: &[u8], candidate: &[u8], mode: CompareMode) -> Comparison {
+    match mode {
+        CompareMode::Exact => compare(baseline, candidate),
+        CompareMode::Content => compare_content(baseline, candidate),
+    }
+}
+
+/// Compares two HTML pages by their readable content, line by line.
+pub fn compare_content(baseline: &[u8], candidate: &[u8]) -> Comparison {
+    use crate::content::lines;
+    let byte_identical = baseline == candidate;
+    let la = lines(&decode(baseline));
+    let lb = lines(&decode(candidate));
+    let ta: Vec<&str> = la.iter().map(|l| l.text.as_str()).collect();
+    let tb: Vec<&str> = lb.iter().map(|l| l.text.as_str()).collect();
+    if ta == tb {
+        return Comparison {
+            identical: true,
+            byte_identical,
+            count: 0,
+            differences: Vec::new(),
+            coarse: false,
+        };
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let ops = capture_diff_slices_deadline(Algorithm::Myers, &ta, &tb, Some(deadline));
+    let regions = changed_regions(&ops);
+    let coarse = Instant::now() >= deadline;
+    // Byte offset of each baseline line in the prepared text.
+    let mut starts = Vec::with_capacity(ta.len() + 1);
+    let mut acc = 0;
+    for t in &ta {
+        starts.push(acc);
+        acc += t.len() + 1;
+    }
+    starts.push(acc);
+    let joined = |v: &[&str]| -> String {
+        let s = v.join("\n");
+        if s.chars().count() <= EXCERPT {
+            s
+        } else {
+            format!("{}…", s.chars().take(EXCERPT).collect::<String>())
+        }
+    };
+    let differences = regions
+        .iter()
+        .take(MAX_DESCRIBED)
+        .map(|&(a0, a1, b0, b1)| {
+            // Where it is: the baseline line, or for an addition the
+            // candidate line (the baseline has nothing there).
+            let at = if a1 > a0 { la.get(a0) } else { lb.get(b0) };
+            Difference {
+                path: at.map(|l| l.path.clone()).unwrap_or_default(),
+                near_id: at.and_then(|l| l.near_id.clone()),
+                offset: starts[a0],
+                baseline_len: if a1 > a0 {
+                    starts[a1] - starts[a0] - 1
+                } else {
+                    0
+                },
+                baseline: joined(&ta[a0..a1]),
+                candidate: joined(&tb[b0..b1]),
+            }
+        })
+        .collect();
+    Comparison {
+        identical: false,
+        byte_identical,
+        count: regions.len(),
+        differences,
+        coarse,
+    }
+}
+
+/// Changed regions of a diff: runs of non-equal operations, as (baseline
+/// start, baseline end, candidate start, candidate end).
+fn changed_regions(ops: &[DiffOp]) -> Vec<(usize, usize, usize, usize)> {
+    let mut regions: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for op in ops {
+        let (ar, br) = match *op {
+            DiffOp::Equal { .. } => continue,
+            DiffOp::Delete {
+                old_index,
+                old_len,
+                new_index,
+            } => (old_index..old_index + old_len, new_index..new_index),
+            DiffOp::Insert {
+                old_index,
+                new_index,
+                new_len,
+            } => (old_index..old_index, new_index..new_index + new_len),
+            DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } => (
+                old_index..old_index + old_len,
+                new_index..new_index + new_len,
+            ),
+        };
+        match regions.last_mut() {
+            Some(r) if r.1 == ar.start && r.3 == br.start => {
+                r.1 = ar.end;
+                r.3 = br.end;
+            }
+            _ => regions.push((ar.start, ar.end, br.start, br.end)),
+        }
+    }
+    regions
+}
+
 /// The result of comparing a baseline with a candidate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Comparison {
@@ -293,39 +446,7 @@ pub fn compare_with(baseline: &[u8], candidate: &[u8], rename_ids: bool) -> Comp
     let tb = tokens(&b);
     let deadline = Instant::now() + Duration::from_secs(10);
     let ops = capture_diff_slices_deadline(Algorithm::Myers, &ta, &tb, Some(deadline));
-    // Changed regions: runs of non-equal operations.
-    let mut regions: Vec<(usize, usize, usize, usize)> = Vec::new();
-    for op in &ops {
-        let (ar, br) = match *op {
-            DiffOp::Equal { .. } => continue,
-            DiffOp::Delete {
-                old_index,
-                old_len,
-                new_index,
-            } => (old_index..old_index + old_len, new_index..new_index),
-            DiffOp::Insert {
-                old_index,
-                new_index,
-                new_len,
-            } => (old_index..old_index, new_index..new_index + new_len),
-            DiffOp::Replace {
-                old_index,
-                old_len,
-                new_index,
-                new_len,
-            } => (
-                old_index..old_index + old_len,
-                new_index..new_index + new_len,
-            ),
-        };
-        match regions.last_mut() {
-            Some(r) if r.1 == ar.start && r.3 == br.start => {
-                r.1 = ar.end;
-                r.3 = br.end;
-            }
-            _ => regions.push((ar.start, ar.end, br.start, br.end)),
-        }
-    }
+    let regions = changed_regions(&ops);
     // A diff that ran out of time ends in one large replacement.
     let coarse = Instant::now() >= deadline;
     let count = regions.len();
@@ -441,6 +562,38 @@ mod tests {
             ),
             ("Old", "New")
         );
+    }
+
+    #[test]
+    fn content_comparison_ignores_markup_and_names_changed_lines() {
+        let old = br#"<html><body><div style="x"><div>Safety</div><div>Keep clear.</div><div>Old line</div></div></body></html>"#;
+        let new = br#"<html><body><section id="s2"><h2>Safety</h2><p>Keep clear.</p><p>New line</p></section></body></html>"#;
+        assert!(!compare(old, new).identical);
+        let c = compare_content(old, new);
+        assert!(!c.identical);
+        assert_eq!(c.count, 1);
+        let d = &c.differences[0];
+        assert_eq!(
+            (d.baseline.as_str(), d.candidate.as_str()),
+            ("Old line", "New line")
+        );
+        assert_eq!(d.path, "html/body/div/div");
+        // The offset points at the line in the prepared baseline.
+        let base = prepared(old, CompareMode::Content);
+        assert_eq!(&base[d.offset..d.offset + d.baseline_len], "Old line");
+        let same = br#"<html><body><h2>Safety</h2><p>Keep clear.</p><p>Old line</p></body></html>"#;
+        assert!(compare_in(old, same, CompareMode::Content).identical);
+    }
+
+    #[test]
+    fn content_comparison_places_an_addition() {
+        let old = b"<body><p>A</p></body>";
+        let new = br#"<body><p>A</p><div id="n"><p>B</p></div></body>"#;
+        let c = compare_content(old, new);
+        assert_eq!(c.count, 1);
+        assert_eq!(c.differences[0].baseline, "");
+        assert_eq!(c.differences[0].candidate, "B");
+        assert_eq!(c.differences[0].near_id.as_deref(), Some("n"));
     }
 
     #[test]

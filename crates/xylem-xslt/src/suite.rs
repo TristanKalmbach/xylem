@@ -17,6 +17,20 @@
 //! ```
 //!
 //! Paths are relative to the suite file.
+//!
+//! A stylesheet rewritten to make HTML directly, in place of one that makes
+//! XSL-FO and a second stylesheet that turns the FO into HTML, is checked
+//! against that two-step chain like this:
+//!
+//! ```toml
+//! stylesheet = "../stylesheets/book-to-html.xsl"
+//! baseline_then = "../stylesheets/fo-to-html.xsl"  # run on each baseline output
+//! compare = "content"                              # HTML by what it says
+//! ```
+//!
+//! The baseline (the saved FO, the old stylesheet, or the last committed
+//! version) then goes through `baseline_then` before it is compared, as a
+//! publishing service runs such a second step.
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -30,6 +44,12 @@ pub struct Suite {
     /// Stylesheet the tests run with, unless the caller names another.
     pub stylesheet: Option<PathBuf>,
     pub tests: Vec<Test>,
+    /// A second stylesheet run on each baseline output before comparing
+    /// (an FO-to-HTML step), when the stylesheet under test makes in one
+    /// step what the baseline makes in two.
+    pub baseline_then: Option<PathBuf>,
+    /// How outputs are compared.
+    pub compare: crate::compare::CompareMode,
 }
 
 /// One test input.
@@ -51,6 +71,8 @@ struct RawSuite {
     params: BTreeMap<String, toml::Value>,
     #[serde(default, rename = "test")]
     tests: Vec<RawTest>,
+    baseline_then: Option<PathBuf>,
+    compare: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -118,10 +140,17 @@ impl Suite {
         if tests.is_empty() {
             return Err(format!("{} lists no [[test]] entries.", path.display()));
         }
+        let compare = match &raw.compare {
+            Some(c) => crate::compare::CompareMode::parse(c)
+                .map_err(|e| format!("{}: {e}", path.display()))?,
+            None => Default::default(),
+        };
         Ok(Suite {
             path: path.to_path_buf(),
             stylesheet: raw.stylesheet.as_deref().map(resolve),
             tests,
+            baseline_then: raw.baseline_then.as_deref().map(resolve),
+            compare,
         })
     }
 }
@@ -299,6 +328,27 @@ input = "sub/b.xml"
         assert_eq!(s.tests[1].name, "b.xml");
         assert_eq!(s.tests[1].params["mode"], "draft");
         assert!(s.tests[1].expected.is_none());
+        assert!(s.baseline_then.is_none());
+        assert_eq!(s.compare, crate::compare::CompareMode::Exact);
+    }
+
+    #[test]
+    fn a_two_step_baseline_and_content_comparison() {
+        let text = r#"
+stylesheet = "to-html.xsl"
+baseline_then = "fo-to-html.xsl"
+compare = "Content"
+[[test]]
+input = "a.xml"
+"#;
+        let s = Suite::parse(text, Path::new("/tests/suite.toml")).unwrap();
+        assert_eq!(
+            s.baseline_then.as_deref(),
+            Some(Path::new("/tests/fo-to-html.xsl"))
+        );
+        assert_eq!(s.compare, crate::compare::CompareMode::Content);
+        let bad = text.replace("Content", "fuzzy");
+        assert!(Suite::parse(&bad, Path::new("/tests/suite.toml")).is_err());
     }
 
     #[test]

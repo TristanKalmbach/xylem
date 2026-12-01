@@ -6,6 +6,7 @@
 //!                  [--against saved | committed[:<rev>] | <other.xsl>]
 //!                  [--host <SaxonDotnetHost.exe> | builtin] [--allow-scripts] [--work <folder>]
 //!                  [--report <file.html>] [--reference <program>]
+//!                  [--baseline-then <step.xsl>] [--compare exact | content]
 //! xylem-xslt-check <suite.toml> --profile [--top <n>] [--stylesheet ...]
 //! xylem-xslt-check <suite.toml> --analyze [--fix] [--scope <folder>]
 //!                  [--against ...] [--stylesheet ...] [--repeat <n>]
@@ -66,6 +67,7 @@ use xylem_xslt::{Baseline, Host, Outcome, Suite, check, profile, proof};
 
 const USAGE: &str = "Usage: xylem-xslt-check <suite.toml> [--stylesheet <file.xsl>] \
 [--against saved|committed[:<rev>]|<other.xsl>] [--host <program>|builtin] [--allow-scripts] [--work <folder>] [--report <file.html>] [--reference <program>] \
+[--baseline-then <step.xsl>] [--compare exact|content] \
 [--profile [--top <n>]] [--analyze [--fix] [--scope <folder>]] [--prove] [--repeat <n>]";
 
 fn main() -> ExitCode {
@@ -102,11 +104,17 @@ fn run() -> Result<bool, String> {
     let mut scope: Option<PathBuf> = None;
     let mut repeat = 1u32;
     let mut top = 25usize;
+    let mut baseline_then: Option<PathBuf> = None;
+    let mut compare_mode = None;
     while let Some(a) = args.next() {
         let mut value = |name: &str| args.next().ok_or(format!("{name} needs a value.\n{USAGE}"));
         match a.as_str() {
             "--stylesheet" => stylesheet = Some(PathBuf::from(value("--stylesheet")?)),
             "--against" => against = Some(value("--against")?),
+            "--baseline-then" => baseline_then = Some(PathBuf::from(value("--baseline-then")?)),
+            "--compare" => {
+                compare_mode = Some(xylem_xslt::CompareMode::parse(&value("--compare")?)?)
+            }
             "--host" => host = Some(PathBuf::from(value("--host")?)),
             "--reference" => reference = Some(PathBuf::from(value("--reference")?)),
             "--allow-scripts" => allow_scripts = true,
@@ -138,7 +146,13 @@ fn run() -> Result<bool, String> {
         }
     }
     let suite_path = suite_path.ok_or(USAGE)?;
-    let suite = Suite::load(&suite_path)?;
+    let mut suite = Suite::load(&suite_path)?;
+    if baseline_then.is_some() {
+        suite.baseline_then = baseline_then;
+    }
+    if let Some(m) = compare_mode {
+        suite.compare = m;
+    }
     let stylesheet = stylesheet
         .or_else(|| suite.stylesheet.clone())
         .ok_or("The suite names no stylesheet; pass --stylesheet.")?;
@@ -213,7 +227,14 @@ fn run() -> Result<bool, String> {
         return print_profile(&profile(&suite, &stylesheet, env), top);
     }
     println!("Checking {}", stylesheet.display());
-    println!("against {}\n", baseline.describe());
+    let mut against_text = baseline.describe();
+    if let Some(then) = &suite.baseline_then {
+        against_text.push_str(&format!(", then {}", then.display()));
+    }
+    if suite.compare == xylem_xslt::CompareMode::Content {
+        against_text.push_str(", by content");
+    }
+    println!("against {against_text}\n");
     let mut report = check(
         &suite,
         &stylesheet,
@@ -261,6 +282,8 @@ fn run() -> Result<bool, String> {
                 time,
                 if *byte_identical {
                     ""
+                } else if report.compare == xylem_xslt::CompareMode::Content {
+                    "  (same content)"
                 } else {
                     "  (generated IDs renumbered)"
                 }

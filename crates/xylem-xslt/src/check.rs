@@ -1,7 +1,7 @@
 //! Running a check: the stylesheet under test on every test input, compared
 //! with a baseline.
 
-use crate::compare::{Comparison, compare};
+use crate::compare::{CompareMode, Comparison, compare, compare_in};
 use crate::host::{Host, JobResult};
 use crate::suite::{Suite, Test};
 use std::collections::BTreeMap;
@@ -85,9 +85,23 @@ pub struct CheckReport {
     pub cancelled: bool,
     /// The second engine the outputs were compared with, if any.
     pub reference_engine: Option<PathBuf>,
+    /// The second step each baseline output went through, if any.
+    pub baseline_then: Option<PathBuf>,
+    /// How outputs were compared.
+    pub compare: CompareMode,
 }
 
 impl CheckReport {
+    /// What the outputs were compared with, second step included.
+    pub fn describe_baseline(&self) -> String {
+        let mut s = self.baseline.describe();
+        if let Some(then) = &self.baseline_then {
+            let name = then.file_name().unwrap_or(then.as_os_str());
+            s.push_str(&format!(", then {}", name.to_string_lossy()));
+        }
+        s
+    }
+
     /// Whether every test gave the same output on both engines (true when
     /// no second engine ran).
     pub fn engines_agree(&self) -> bool {
@@ -178,11 +192,14 @@ pub fn check(suite: &Suite, stylesheet: &Path, baseline: &Baseline, env: CheckEn
         error: None,
         cancelled: false,
         reference_engine: None,
+        baseline_then: suite.baseline_then.clone(),
+        compare: suite.compare,
     };
     let tests = &suite.tests;
     let candidate_dir = env.work.join("candidate");
     let baseline_dir = env.work.join("baseline");
-    for d in [&candidate_dir, &baseline_dir] {
+    let then_dir = env.work.join("baseline-then");
+    for d in [&candidate_dir, &baseline_dir, &then_dir] {
         let _ = std::fs::remove_dir_all(d);
         if let Err(e) = std::fs::create_dir_all(d) {
             report.error = Some(format!("Could not create {}: {e}", d.display()));
@@ -242,15 +259,86 @@ pub fn check(suite: &Suite, stylesheet: &Path, baseline: &Baseline, env: CheckEn
         return report;
     }
 
+    // Each test's baseline file (None: nothing to compare with) and the
+    // time it took to make.
+    type BaseFile = Result<Option<(PathBuf, Option<u64>)>, String>;
+    let mut bases: Vec<BaseFile> = tests
+        .iter()
+        .enumerate()
+        .map(|(i, test)| {
+            let base_ran = baseline_runs.as_ref().and_then(|b| b[i].clone());
+            match (&baseline_sheet, base_ran) {
+                (None, _) => Ok(test.expected.clone().map(|p| (p, None))),
+                (Some(_), Some(b)) if b.ok => Ok(Some((b.output, Some(b.ms)))),
+                (Some(_), Some(b)) => Err(format!(
+                    "The baseline stylesheet failed: {}",
+                    b.error.unwrap_or_else(|| "no reason given".into())
+                )),
+                (Some(_), None) => Err("The baseline stylesheet did not run.".into()),
+            }
+        })
+        .collect();
+
+    // A second step on the baseline, run the way a publishing service runs
+    // one on text it already has: read as it is, written as the step's
+    // xsl:output asks.
+    if let Some(then) = &suite.baseline_then {
+        let todo: Vec<usize> = (0..tests.len())
+            .filter(|&i| matches!(bases[i], Ok(Some(_))))
+            .collect();
+        if !todo.is_empty() {
+            (env.progress)(format!(
+                "Running {} on the baseline…",
+                then.file_name()
+                    .unwrap_or(then.as_os_str())
+                    .to_string_lossy()
+            ));
+            let jobs: Vec<(PathBuf, PathBuf)> = todo
+                .iter()
+                .map(|&i| {
+                    let from = bases[i].as_ref().unwrap().as_ref().unwrap().0.clone();
+                    (from, then_dir.join(file_stem_for(i, &tests[i])))
+                })
+                .collect();
+            let mut host = env.host.clone();
+            host.serialize = true;
+            let run = host.run(then, &jobs, &BTreeMap::new(), false);
+            for (n, &i) in todo.iter().enumerate() {
+                let first_ms = bases[i].as_ref().unwrap().as_ref().unwrap().1;
+                bases[i] = match run.jobs.get(n) {
+                    Some(j) if j.ok => Ok(Some((j.output.clone(), first_ms.map(|ms| ms + j.ms)))),
+                    Some(j) => Err(format!(
+                        "The second step failed on the baseline: {}",
+                        j.error.clone().unwrap_or_else(|| "no reason given".into())
+                    )),
+                    None => Err(format!(
+                        "The second step did not run: {}",
+                        run.error
+                            .clone()
+                            .unwrap_or_else(|| "no reason given".into())
+                    )),
+                };
+            }
+        }
+        if env.cancel.load(Ordering::Relaxed) {
+            report.cancelled = true;
+            return report;
+        }
+    }
+
     for (i, test) in tests.iter().enumerate() {
         (env.progress)(format!("Comparing {} of {}…", i + 1, tests.len()));
         let ran = candidate[i].clone();
-        let base_ran = baseline_runs.as_ref().and_then(|b| b[i].clone());
+        let base = std::mem::replace(&mut bases[i], Ok(None));
         let mut result = TestResult {
             name: test.name.clone(),
             outcome: Outcome::NoBaseline,
             ms: ran.as_ref().filter(|j| j.ok).map(|j| j.ms),
-            baseline_ms: base_ran.as_ref().filter(|j| j.ok).map(|j| j.ms),
+            baseline_ms: base
+                .as_ref()
+                .ok()
+                .and_then(|b| b.as_ref())
+                .and_then(|b| b.1),
             output: ran.as_ref().filter(|j| j.ok).map(|j| j.output.clone()),
             baseline_output: None,
             engines: None,
@@ -264,26 +352,15 @@ pub fn check(suite: &Suite, stylesheet: &Path, baseline: &Baseline, env: CheckEn
                     ran.error.unwrap_or_else(|| "no reason given".into())
                 ));
             }
-            let base_path = match (&baseline_sheet, &base_ran) {
-                (None, _) => match &test.expected {
-                    Some(p) => p.clone(),
-                    None => return Ok(Outcome::NoBaseline),
-                },
-                (Some(_), Some(b)) if b.ok => b.output.clone(),
-                (Some(_), Some(b)) => {
-                    return Err(format!(
-                        "The baseline stylesheet failed: {}",
-                        b.error.clone().unwrap_or_else(|| "no reason given".into())
-                    ));
-                }
-                (Some(_), None) => return Err("The baseline stylesheet did not run.".into()),
+            let Some((base_path, _)) = base? else {
+                return Ok(Outcome::NoBaseline);
             };
             result.baseline_output = Some(base_path.clone());
             let a =
                 std::fs::read(&base_path).map_err(|e| format!("{}: {e}", base_path.display()))?;
             let b =
                 std::fs::read(&ran.output).map_err(|e| format!("{}: {e}", ran.output.display()))?;
-            let c = compare(&a, &b);
+            let c = compare_in(&a, &b, suite.compare);
             Ok(if c.identical {
                 Outcome::Identical {
                     byte_identical: c.byte_identical,

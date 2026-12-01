@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use xylem_xslt::proof::{self, Proof};
 use xylem_xslt::{
-    Analysis, Applied, Baseline, CheckEnv, CheckReport, Host, Outcome, ProfileReport, Severity,
-    Suite, analyze, check, profile,
+    Analysis, Applied, Baseline, CheckEnv, CheckReport, CompareMode, Host, Outcome, ProfileReport,
+    Severity, Suite, analyze, check, profile,
 };
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -41,6 +41,13 @@ pub struct StylesheetCheckState {
     stylesheet: String,
     against: Against,
     other: String,
+    /// A second step run on each baseline output (an FO-to-HTML
+    /// stylesheet), empty for none.
+    then: String,
+    compare: CompareMode,
+    /// The suite whose `baseline_then` and `compare` last filled the two
+    /// fields above.
+    filled_from: String,
     engine: String,
     running: Option<(Receiver<Event>, Arc<AtomicBool>)>,
     progress: String,
@@ -145,7 +152,25 @@ enum Field {
     Suite,
     Stylesheet,
     Other,
+    Then,
     Engine,
+}
+
+/// Fills the second-step and comparison fields from the suite's file,
+/// once per suite, so a suite that sets them opens with them set.
+fn fill_from_suite(st: &mut StylesheetCheckState) {
+    let path = st.suite.trim().to_string();
+    if path.is_empty() || path == st.filled_from {
+        return;
+    }
+    if let Ok(suite) = Suite::load(std::path::Path::new(&path)) {
+        st.then = suite
+            .baseline_then
+            .map(|p| xylem_xslt::stylesheet::tidy(&p).display().to_string())
+            .unwrap_or_default();
+        st.compare = suite.compare;
+        st.filled_from = path;
+    }
 }
 
 /// Where check outputs and committed copies go.
@@ -174,6 +199,7 @@ impl XylemApp {
         {
             st.suite = p.display().to_string();
         }
+        fill_from_suite(st);
         if st.engine.is_empty() {
             st.engine = self
                 .settings
@@ -271,6 +297,7 @@ impl XylemApp {
             Field::Suite => &st.suite,
             Field::Stylesheet => &st.stylesheet,
             Field::Other => &st.other,
+            Field::Then => &st.then,
             Field::Engine => &st.engine,
         };
         let start = PathBuf::from(current.trim());
@@ -281,7 +308,9 @@ impl XylemApp {
             }
             d = match field {
                 Field::Suite => d.add_filter("Test suite", &["toml"]),
-                Field::Stylesheet | Field::Other => d.add_filter("Stylesheet", &["xsl", "xslt"]),
+                Field::Stylesheet | Field::Other | Field::Then => {
+                    d.add_filter("Stylesheet", &["xsl", "xslt"])
+                }
                 Field::Engine => d.add_filter("Program", &["exe"]),
             };
             d.pick_file()
@@ -289,9 +318,13 @@ impl XylemApp {
         if let Some(p) = picked {
             let text = p.display().to_string();
             match field {
-                Field::Suite => st.suite = text,
+                Field::Suite => {
+                    st.suite = text;
+                    fill_from_suite(st);
+                }
                 Field::Stylesheet => st.stylesheet = text,
                 Field::Other => st.other = text,
+                Field::Then => st.then = text,
                 Field::Engine => st.engine = text,
             }
         }
@@ -309,13 +342,21 @@ impl XylemApp {
         st.proof = None;
         st.expanded.clear();
         let suite_path = PathBuf::from(st.suite.trim());
-        let suite = match Suite::load(&suite_path) {
+        let mut suite = match Suite::load(&suite_path) {
             Ok(s) => s,
             Err(e) => {
                 st.error = Some(e);
                 return None;
             }
         };
+        // The window's second step and comparison are the ones used: they
+        // start as the suite sets them and can be changed for a run.
+        fill_from_suite(st);
+        suite.baseline_then = match st.then.trim() {
+            "" => None,
+            t => Some(PathBuf::from(t)),
+        };
+        suite.compare = st.compare;
         let stylesheet = match st.stylesheet.trim() {
             "" => match &suite.stylesheet {
                 Some(p) => p.clone(),
@@ -824,6 +865,31 @@ impl XylemApp {
                     )
                 });
             }
+            f.row("Then", |ui| {
+                path_row(
+                    ui,
+                    "Second step on the baseline",
+                    &mut st.then,
+                    "Optional: a stylesheet run on the baseline, such as FO to HTML",
+                    Field::Then,
+                    actions,
+                )
+            });
+            f.row("Compare", |ui| {
+                ui.horizontal(|ui| {
+                    crate::ui::segmented(
+                        ui,
+                        &mut st.compare,
+                        &[
+                            (CompareMode::Exact, "Exactly"),
+                            (CompareMode::Content, "By content"),
+                        ],
+                    );
+                    if st.compare == CompareMode::Content {
+                        crate::ui::muted(ui, "HTML pages by their text, blocks and images");
+                    }
+                });
+            });
             f.row("Engine", |ui| {
                 path_row(
                     ui,
@@ -946,10 +1012,17 @@ impl XylemApp {
             return;
         }
         crate::ui::divider(ui);
-        let against = match &report.baseline_commit {
+        let mut against = match &report.baseline_commit {
             Some(c) => format!("{} ({})", report.baseline.describe(), &c[..c.len().min(10)]),
             None => report.baseline.describe(),
         };
+        if let Some(then) = &report.baseline_then {
+            let name = then.file_name().unwrap_or(then.as_os_str());
+            against.push_str(&format!(", then {}", name.to_string_lossy()));
+        }
+        if report.compare == CompareMode::Content {
+            against.push_str(", by content");
+        }
         ui.horizontal(|ui| {
             crate::ui::muted(ui, format!("Compared with {against}"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -971,6 +1044,9 @@ impl XylemApp {
             .show(ui, |ui| {
                 for (i, r) in report.results.iter().enumerate() {
                     let (label, tone) = match &r.outcome {
+                        Outcome::Identical { .. } if report.compare == CompareMode::Content => {
+                            ("Same content".to_string(), crate::ui::Tone::Success)
+                        }
                         Outcome::Identical { .. } => ("Same".to_string(), crate::ui::Tone::Success),
                         Outcome::Different(c) => (
                             format!("{} difference{}", c.count, if c.count == 1 { "" } else { "s" }),

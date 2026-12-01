@@ -3,7 +3,7 @@
 //! with the text around it, what was there and what is there now.
 
 use crate::check::{CheckReport, Outcome};
-use crate::compare::normalise;
+use crate::compare::{CompareMode, prepared};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -98,7 +98,15 @@ ins { background:var(--ins); color:var(--ins-fg); text-decoration:none; }
         out,
         "<h1>Stylesheet check</h1><p class=\"muted\">{}<br>compared with {}{}</p>",
         esc(&report.stylesheet.to_string_lossy()),
-        esc(&report.baseline.describe()),
+        esc(&format!(
+            "{}{}",
+            report.describe_baseline(),
+            if report.compare == CompareMode::Content {
+                ", by content"
+            } else {
+                ""
+            }
+        )),
         report
             .baseline_commit
             .as_deref()
@@ -130,6 +138,9 @@ ins { background:var(--ins); color:var(--ins-fg); text-decoration:none; }
     out.push_str("<table><thead><tr><th>Test</th><th>Result</th><th>Time</th></tr></thead><tbody>");
     for (i, r) in report.results.iter().enumerate() {
         let result = match &r.outcome {
+            Outcome::Identical { .. } if report.compare == CompareMode::Content => {
+                "<span class=\"good\">same content</span>".to_string()
+            }
             Outcome::Identical { .. } => "<span class=\"good\">same</span>".to_string(),
             Outcome::Different(c) => format!(
                 "<a class=\"bad\" href=\"#t{i}\">{} place{} different</a>",
@@ -188,7 +199,7 @@ ins { background:var(--ins); color:var(--ins-fg); text-decoration:none; }
             .baseline_output
             .as_ref()
             .and_then(|p| std::fs::read(p).ok())
-            .map(|b| normalise(&b));
+            .map(|b| prepared(&b, report.compare));
         for d in &c.differences {
             let mut where_ = esc(&d.path);
             if let Some(id) = &d.near_id {
@@ -258,6 +269,8 @@ mod tests {
             stylesheet: "book.xsl".into(),
             baseline: Baseline::Saved,
             baseline_commit: None,
+            baseline_then: None,
+            compare: CompareMode::Exact,
             results: vec![TestResult {
                 name: "Manual <1>".into(),
                 outcome: Outcome::Different(c),

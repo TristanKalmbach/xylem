@@ -13,6 +13,7 @@
 pub mod analyze;
 pub mod check;
 pub mod compare;
+pub mod content;
 pub mod differential;
 pub mod git;
 pub mod host;
@@ -29,7 +30,7 @@ pub use check::{
     Baseline, CheckEnv, CheckReport, EngineComparison, Outcome, ProfileReport, TestProfile,
     TestResult, check, compare_engines, profile,
 };
-pub use compare::{Comparison, Difference, compare};
+pub use compare::{CompareMode, Comparison, Difference, compare, compare_in};
 pub use host::Host;
 pub use profile::{Profile, TemplateTime};
 pub use suite::{Suite, Test};

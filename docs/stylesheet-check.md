@@ -29,6 +29,52 @@ place it changed, with the unchanged text around it and what was removed and
 added highlighted. It is a single file, so it can be saved or sent with the
 change. From a terminal: `xylem-xslt-check suite.toml --report check.html`.
 
+## Replacing an FO-to-HTML chain with a stylesheet that makes HTML
+
+A publication that is only ever read on screen is sometimes still made the
+long way: a stylesheet makes XSL-FO, which is a page layout meant for a PDF
+formatter, and a second, generic stylesheet turns that FO into HTML. Writing
+the HTML directly from the source is simpler, faster and gives cleaner
+pages, but the new stylesheet has to say everything the old chain said. Two
+settings let Check prove that, one publication at a time:
+
+- **Then** (`baseline_then` in the suite): a stylesheet run on each baseline
+  output before comparing, the way a publishing service runs a second step
+  on text it already has (read as it is, written as its `xsl:output` asks).
+  Point it at the FO-to-HTML stylesheet. The baseline can be any of the
+  three: the FO the publishing system saved, the old FO stylesheet as
+  **Another stylesheet**, or the last committed version if the new
+  stylesheet replaces the old file in place.
+- **Compare › By content** (`compare = "content"`): the two pages are
+  compared by what a reader sees rather than by their markup, since the new
+  page's markup is meant to differ. Each page is reduced to the text of its
+  `body`, in order, with white space and entities evened out, broken into
+  lines wherever a block starts or ends (paragraphs, headings, list items,
+  table cells, `div`s, `br`), and with each image as its file name. So a
+  sentence that changes, goes missing, moves to another paragraph or cell,
+  or a figure that disappears, is reported; nesting, element names,
+  classes, inline styles and the `head` are not.
+
+```toml
+stylesheet = "../stylesheets/manual-to-html.xsl"
+baseline_then = "../stylesheets/fo-to-html.xsl"
+compare = "content"
+
+[[test]]
+input = "maintenance-manual.xml"
+expected = "maintenance-manual.fo"   # what the old stylesheet made
+```
+
+Each difference is listed with the line of the old page it is on and the
+nearest `id`. Tests that match say **Same content**, not **Same**: a content
+match does not see inline formatting (text that was bold and is now plain,
+or a link that lost its target), and a list numbered by the browser (`ol`)
+has no number text, so labels the old chain wrote as text show up as
+differences. Look at a few pages side by side as well.
+
+From a terminal the settings can be given or overridden with
+`--baseline-then fo-to-html.xsl` and `--compare content`.
+
 ## The engine
 
 Stylesheets run on Xylem's own XSLT 2.0 engine, which needs no .NET, Java or
@@ -143,6 +189,7 @@ xylem-xslt-check new-suite <folder> --input "*-input.xml" --expected "*.fo"     
 xylem-xslt-check suite.toml [--stylesheet file.xsl]
                  [--against saved | committed[:<rev>] | other.xsl]
                  [--host SaxonDotnetHost.exe | builtin] [--work folder]
+                 [--baseline-then step.xsl] [--compare exact | content]
 ```
 
 `--host` defaults to the `XYLEM_XSLT_HOST` environment variable, and to
